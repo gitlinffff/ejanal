@@ -93,6 +93,6 @@ def extract_snapshot(day, data_rootdir, output_dir):
 
 
 if __name__ == "__main__":
-	data_rootdir="/home/linfel/rebound_exp/test_lowv_cone/v0.2504"
- 	output_dir="/home/linfel/rebound_exp/test_lowv_cone/v0.2504"
+	data_rootdir="/Users/linfel/didymos/conegen/run_v0.2504"
+	output_dir="/Users/linfel/didymos/conegen/run_v0.2504"
 	extract_snapshot("11.86", data_rootdir, output_dir)
