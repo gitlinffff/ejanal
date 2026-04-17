@@ -62,6 +62,30 @@ def read_specific_frame(file_particle, target_seconds):
 	time = np.array(time)
 	return Np, time, data_p
 
+def read_meta(file_particle):
+	"""
+	Read only metadata of the particle binary data.
+	"""
+	Np, time = [], []
+	with open(file_particle, 'rb') as file:
+		while True:
+			try:
+				Np_current = struct.unpack('i', file.read(4))[0]  # Read int
+				time_current = struct.unpack('d', file.read(8))[0]  # Read double
+				Np.append(Np_current)
+				time.append(time_current)
+
+				# skip the data block
+				bytes_to_skip = 8 * Np_current * 8
+				file.seek(bytes_to_skip, 1) # 1 = seek from current position
+
+			except struct.error:
+				break  # Break the loop if we run out of data to read
+	
+	Np   = np.array(Np)
+	time = np.array(time)
+	return Np, time
+
 def extract_snapshot(day, data_rootdir, output_dir):
 	day = float(day)
 	target_seconds = np.array([day * 86400.0])
@@ -93,6 +117,6 @@ def extract_snapshot(day, data_rootdir, output_dir):
 
 
 if __name__ == "__main__":
-	data_rootdir="/Users/linfel/didymos/conegen/run_v0.2504"
-	output_dir="/Users/linfel/didymos/conegen/run_v0.2504"
+	data_rootdir = "/Users/linfel/didymos/conegen/run_v0.14"
+	output_dir = data_rootdir
 	extract_snapshot("11.86", data_rootdir, output_dir)
