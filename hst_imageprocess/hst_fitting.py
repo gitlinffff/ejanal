@@ -167,17 +167,9 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 	return sim_stack, np.array(rlist), np.array(d_away)
 
 def residuals(weights, I_models, I_obs):
-    # weights can't be negative
-    if np.any(weights < 0):
-        return np.inf
-
-    # calculate weighted values 
-    I_fit = I_models @ weights
-
-    # calculate residuals in log10 space
-    epsilon = 1e-20
-    log_diff = np.log10(I_obs + epsilon) - np.log10(I_fit + epsilon)
-    return log_diff
+	I_fit = I_models @ weights
+	epsilon = 1e-20
+	return np.log10(I_obs + epsilon) - np.log10(I_fit + epsilon)
 
 def fit_weight(simu, obsr, polygon_mask_1d):
 	# set fitting input X and Y
@@ -219,12 +211,18 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 #															5.36902768e-01, 5.75193493e-01, 6.08559074e-01, 5.99757568e-01,
 #															5.61236310e-01, 4.91978292e-01, 3.86263984e-01, 2.45922593e-01,
 #															7.13588707e-09, 7.13588707e-09])
-	
+
+	# Define bounds: All weights must be between 0 and infinity
+	lower_bounds = np.zeros(N_basis)
+	upper_bounds = np.ones(N_basis) * np.inf # Or a physical upper limit	
+
 	# least square fitting
 	result = least_squares(
-			residuals,
-			initial_weights,
-			args=(fit_input_X_filtered, fit_input_Y_filtered)
+		residuals,
+		initial_weights,
+		bounds=(lower_bounds, upper_bounds),
+		args=(fit_input_X_filtered, fit_input_Y_filtered),
+		verbose=1 # Helpful to see the convergence path
 	)
 	final_weights = result.x
 
@@ -247,19 +245,15 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 
 	# 4. Calculate the approximated Covariance Matrix (C)
 	try:
-			J_T_J_inv = np.linalg.inv(J.T @ J)
-			C = r_variance * J_T_J_inv
+		J_T_J_inv = np.linalg.pinv(J.T @ J)
+		C = r_variance * J_T_J_inv
+		weight_errors = np.sqrt(np.diag(C))    
 	except np.linalg.LinAlgError:
-			# Handle case where the matrix is singular (no unique inverse)
-			print("Warning: Cannot calculate covariance matrix. J^T J is singular.")
-			weight_errors = np.full_like(final_weights, np.nan)
-			I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
-			return final_weights, weight_errors, I_fit
+		# Handle case where the matrix is singular (no unique inverse)
+		print("Warning: Cannot calculate covariance matrix. J^T J is singular.", flush=True)
+		weight_errors = np.full_like(final_weights, np.nan)
 
-	# 5. Extract the standard errors (square root of the diagonal elements)
-	weight_errors = np.sqrt(np.diag(C))    
-
-	# calculate weighted fitting values
+	# Calculate final results
 	I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
 
 	return final_weights, weight_errors, I_fit
