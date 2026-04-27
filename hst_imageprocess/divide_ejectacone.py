@@ -34,7 +34,7 @@ def map_radial_particle_groups(filepath):
 	dist = np.linalg.norm(dust[:, 1:4] - dimor[1:4], axis=1)
 
 	# define bins on count percentile
-	nbins = 5
+	nbins = 1
 	q = np.linspace(0, 100, nbins+1)
 	bins = np.percentile(dist, q) # each bin contains exactly same number of particles
 
@@ -67,10 +67,11 @@ def map_radial_particle_groups(filepath):
 
 	# Store IDs for each bin
 	ids_by_bin = {}
+	print("# Radial discretization bins:")
 	for i in range(1, nbins+1):
 		ids_by_bin[i] = ids[bin_assignments == i]
-		print(f"Bin {i}: {len(ids_by_bin[i])} particles identified.")
-	print(f"bins: {bins}")
+		print(f" Bin {i}: {len(ids_by_bin[i])} particles identified.")
+	print(f" bins: {bins}")
 	return ids_by_bin
 
 def save_binned_particles(new_filepath, ids_by_bin):

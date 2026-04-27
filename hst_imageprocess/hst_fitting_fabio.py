@@ -467,7 +467,9 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	OUTPUT_DIR = f"/home/linfel/linfel_data/shortterm_anal/{day_code}_fabio_radial_discrete/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
-	
+
+	print(f"\n{'='*40}\nRunning {day_code}{' '*5}{start}--{stop}{' '*5}step={step}\n{'='*40}")
+
 	# process HST image
 	hst_data, log10_hst, x_km, y_km, pixel_km = process_hst(HST_FILE, day_code, OUTPUT_DIR)
 
@@ -505,7 +507,9 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 
 	# make plots
 	fitting_scatterplot(I_fit, hst_data, OUTPUT_DIR)
-	plot_fitted_image(I_fit, pixel_km, -8, OUTPUT_DIR)
+	vmin = [-8,-7,-6,-5,-4,-3]
+	for value in vmin:
+		plot_fitted_image(I_fit, pixel_km, value, OUTPUT_DIR)
 	#plot_w_r(radius, weights, errors, OUTPUT_DIR)
 
 def fit_different_regions():
@@ -601,26 +605,14 @@ def constrain_mass(wdir):
 		f.write(f"Total mass:{tot_mass:.4e} kg\n")
 
 def batch_run1():
-	#simple_run("day_11.86", start=260, stop=380, step=8, remark="step8")
-	#simple_run("day_11.86", start=260, stop=430, step=8, remark="step8")
-	#simple_run("day_11.86", start=260, stop=480, step=8, remark="step8")
-	
-	#simple_run("day_11.86", start=260, stop=380, step=4, remark="step4")
-	#simple_run("day_11.86", start=260, stop=430, step=4, remark="step4")
-	#simple_run("day_11.86", start=260, stop=480, step=4, remark="step4")
-	
-	#simple_run("day_11.86", start=260, stop=380, step=2, remark="step2")
-	#simple_run("day_11.86", start=260, stop=430, step=2, remark="step2")
-	simple_run("day_11.86", start=260, stop=480, step=2, remark="step2")
-	
 	simple_run("day_11.86", start=260, stop=380, step=1, remark="step1")
 	simple_run("day_11.86", start=260, stop=430, step=1, remark="step1")
 	simple_run("day_11.86", start=260, stop=480, step=1, remark="step1")
 
 def batch_run2():
 	for step in [8, 4, 2, 1]:
-		for stop in [410, 450]:
-			simple_run("day_14.91", start=270, stop=stop, step=step, remark=f"step{step}")
+		for stop in [380, 430, 480]:
+			simple_run("day_11.86", start=260, stop=stop, step=step, remark=f"step{step}")
 
 if __name__ == "__main__":
 	batch_run2()
