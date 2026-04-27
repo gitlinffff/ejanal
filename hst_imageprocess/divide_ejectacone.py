@@ -67,7 +67,7 @@ def map_radial_particle_groups(filepath):
 
 	# Store IDs for each bin
 	ids_by_bin = {}
-	print("# Radial bins discretization:")
+	print("# Radial discretization bins:")
 	for i in range(1, nbins+1):
 		ids_by_bin[i] = ids[bin_assignments == i]
 		print(f" Bin {i}: {len(ids_by_bin[i])} particles identified.")
