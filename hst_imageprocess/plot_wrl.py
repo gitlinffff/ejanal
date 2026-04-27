@@ -14,7 +14,7 @@ def plot_w_rl(wdir):
 				return
 
 	# Load data
-	df = pd.read_csv(filepath)
+	df = pd.read_csv(filepath, dtype={"radial_group": int})
 
 	# Plotting script logic
 	plt.figure(figsize=(10, 6))
@@ -33,7 +33,8 @@ def plot_w_rl(wdir):
 	plt.yscale('log') # Often weights/mass follow power laws
 	plt.xlabel('Particle Radius [m]')
 	plt.ylabel('Fitted Weight (Mass Scaling)')
-	plt.title('Fitted Weights vs Grain Size for different Radial Bins')
+	#plt.title('Fitted Weights vs Grain Size for different Radial Bins')
+	plt.title('Fitted Weights vs Grain Size')
 	plt.grid(True, which="both", ls="-", alpha=0.5)
 	plt.legend(title='Distance from Dimorphos', bbox_to_anchor=(1.05, 1), loc='upper left')
 	plt.tight_layout()
@@ -43,7 +44,8 @@ def plot_w_rl(wdir):
 	plt.close()
 
 if __name__ == "__main__":
+	start = 260
 	for step in [8, 4, 2, 1]:
-		for stop in [410, 450]:	
-			wdir = f"/home/linfel/linfel_data/shortterm_anal/day_14.91_fabio_radial_discrete/day_14.91_270-{stop}_step{step}"
+		for stop in [380, 430, 480]:	
+			wdir = f"/home/linfel/linfel_data/shortterm_anal/day_11.86_fabio_least_sq_optimize/day_11.86_{start}-{stop}_step{step}"
 			plot_w_rl(wdir)
