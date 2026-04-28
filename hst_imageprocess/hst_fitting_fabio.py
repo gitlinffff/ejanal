@@ -121,9 +121,10 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
 		d_PS = np.linalg.norm(r_dust2sun, axis=1)
 
 		# Particle single scattering albedo
-		size_para = 2 * np.pi * radius_dust / lambda0
-		qext, qsca, qback, g = mie.efficiencies_mx(m, size_para)
-		omega = qsca/qext
+		#size_para = 2 * np.pi * radius_dust / lambda0
+		#qext, qsca, qback, g = mie.efficiencies_mx(m, size_para)
+		#omega = qsca/qext
+		omega = 0.15 # use constant particle albedo
 
 		# phase angle
 		cos_alpha = np.einsum('ij,ij->i', r_dust2sun, r_dust2earth) / (d_PC * d_PS) # cos phase angle
@@ -451,14 +452,14 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	HST_FILE = os.path.join("/home/linfel/linfel_data/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
 	
 	SIMU_DATA_DIR = ("/home/linfel/linfel_data/"
-									 f"data_high_shortterm_snapshot_data/{day_code}_interp")
+									 f"data_high_shortterm_snapshot_data/{day_code}_bldrm_interp")
 	RUN_NUMBERS = range(start, stop+1, step)
 
 	DAY0_FILE = "/home/linfel/linfel_data/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	
 	MASK_FILE = f"/home/linfel/linfel_data/shortterm_anal/{day_code}/clip_hst_nucleus_removed_1dmask.npy"
 	
-	OUTPUT_DIR = f"/home/linfel/linfel_data/shortterm_anal/{day_code}_fabio_radial_discrete/{day_code}_{start}-{stop}"
+	OUTPUT_DIR =f"/home/linfel/linfel_data/shortterm_anal/{day_code}_fabio_least_sq_optimize_const_albedo/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 

@@ -4,7 +4,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 
-def plot_w_r(radius, weights, errors, output_dir, segments=[slice(None)]):
+def plot_w_r(radius, weights, errors, wdir, segments=[slice(None)]):
 	"""
 	Plot fitted weights of different dust radius.
 	Show error bar for each weight.
@@ -41,7 +41,7 @@ def plot_w_r(radius, weights, errors, output_dir, segments=[slice(None)]):
 	plt.title('Weights vs. Radius')
 	plt.legend(fontsize=13)
 	plt.grid(True, which="both", ls="--", linewidth=0.5)
-	plt.savefig(os.path.join(output_dir, "w_r.png"), dpi=150, bbox_inches='tight', pad_inches=0.1)
+	plt.savefig(os.path.join(wdir, "w_r.png"), dpi=150, bbox_inches='tight', pad_inches=0.1)
 	plt.close()
 
 
@@ -81,8 +81,8 @@ def plot_w_rl(wdir):
 	plt.legend(title='Distance from Dimorphos', bbox_to_anchor=(1.05, 1), loc='upper left')
 	plt.tight_layout()
 
-	plt.savefig(os.path.join(wdir, 'weights_distribution_plot.png'))
-	print("Plot saved as weights_distribution_plot.png")
+	plt.savefig(os.path.join(wdir, 'w_rl.png'))
+	print("Plot saved as w_rl.png")
 	plt.close()
 
 
@@ -105,8 +105,8 @@ def plot_w(wdir, segments=[slice(None)]):
 			         df['errors'].to_numpy(), wdir, segments=segments)
 			print("Plot saved as w_r.png")
 	else:
-		plot_w_r(df.['radius'].to_numpy(), df.['weights'].to_numpy(),
-		         df.['errors'].to_numpy(), wdir, segments=segments)
+		plot_w_r(df['radius'].to_numpy(), df['weights'].to_numpy(),
+		         df['errors'].to_numpy(), wdir, segments=segments)
 		print("Plot saved as w_r.png")
 
 
@@ -114,5 +114,5 @@ if __name__ == "__main__":
 	start = 260
 	for step in [8, 4, 2, 1]:
 		for stop in [380, 430, 480]:	
-			wdir = f"/home/linfel/linfel_data/shortterm_anal/day_11.86_fabio_least_sq_optimize/day_11.86_{start}-{stop}_step{step}"
+			wdir =f"/home/linfel/linfel_data/shortterm_anal/day_11.86_fabio_least_sq_optimize_const_albedo/day_11.86_{start}-{stop}_step{step}"
 			plot_w(wdir)
