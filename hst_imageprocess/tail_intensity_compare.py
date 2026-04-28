@@ -1,4 +1,6 @@
+import argparse
 import os
+import glob
 import h5py
 import numpy as np
 import matplotlib.pyplot as plt
@@ -71,13 +73,15 @@ def load_and_preprocess_h5(file_path, data_name):
 			# Read the entire dataset into a NumPy array in memory
 			loaded_data = dset[:]
 	except FileNotFoundError:
-		print(f"Error: h5 file not found at {filepath}")
+		print(f"Error: h5 file not found at {file_path}")
 		return None, None, None
 
 	ny, nx = loaded_data.shape
 	log10_data = np.log10(loaded_data + 1e-20)
 
 	return log10_data, nx, ny
+
+
 
 
 # --- 2. Interactive Line Drawing and Sampling Function ---
@@ -87,18 +91,16 @@ def load_and_preprocess_h5(file_path, data_name):
 # Since we assume the system is identical, we pass the necessary parameters derived 
 # from the first image.
 
-def measure_tail_intensity(image_array_1, image_array_2, extent, nx, ny, output_dir):
+def select_tail_points(image_array, extent):
 	"""
-	Displays image_array_1, prompts user to select two points, 
-	samples intensity from both arrays, and plots results to compare.
+	Displays image_array and prompts user to select two points.
 	"""
-	
+
 	fig, ax = plt.subplots(figsize=(12, 12))
 
-	# Display Image 1 for selection
-	img_plot = ax.imshow(image_array_1, origin='lower', cmap='cividis',
-	                    vmin=-8, vmax=np.nanmax(image_array_1), extent=extent)
-	
+	img_plot = ax.imshow(image_array, origin='lower', cmap='cividis',
+	                    vmin=-8, vmax=np.nanmax(image_array), extent=extent)
+
 	#cbar = fig.colorbar(img_plot, ax=ax, orientation='horizontal', fraction=0.046, pad=0.04)
 	#cbar.set_label('$\log_{10}$ (Pixel Value)')
 
@@ -118,11 +120,20 @@ def measure_tail_intensity(image_array_1, image_array_2, extent, nx, ny, output_
 	except RuntimeError:
 		print("\nSelection timed out or window closed.")
 		plt.close(fig)
-		return
+		return None
 
 	if len(points) < 2:
 		print("\nError: Did not select two points.")
-		return
+		return None
+
+	return points
+
+
+def measure_tail_intensity(image_array_1, image_array_2, points, extent, nx, ny, output_dir, remark):
+	"""
+	Samples intensity from both arrays using selected points,
+	and plots results to compare.
+	"""
 
 	x1_km, y1_km = points[0]
 	x2_km, y2_km = points[1]
@@ -161,33 +172,52 @@ def measure_tail_intensity(image_array_1, image_array_2, extent, nx, ny, output_
 	#plt.plot(distance_km, intensity_profile_1, 'ko', markersize=2, label='HST observation')
 
 	plt.xlabel('Distance Along Tail (km)', fontsize=ftsize+2)
-	plt.ylabel('($\log_{10}$ Pixel Value)', fontsize=ftsize)
-	plt.title(f'Intensity Profile Comparison Along Selected Tail Axis', fontsize=ftsize+4)
+	plt.ylabel(r'($\log_{10}$ Pixel Value)', fontsize=ftsize)
+	#plt.title(f'Intensity Profile Comparison Along Selected Tail Axis', fontsize=ftsize+4)
 	plt.grid(True, linestyle='--', alpha=0.7)
 	plt.legend(fontsize=ftsize)
-	plt.savefig(os.path.join(output_dir, f'tail_intensity_profile.png'), dpi=300, bbox_inches='tight')
-	plt.show()
+	plt.savefig(os.path.join(output_dir, f'tail_scan_{remark}.png'), dpi=300, bbox_inches='tight')
+	#plt.show()
 
-
-# --- 4. Execution Block ---
+def parse_arguments():
+	parser = argparse.ArgumentParser()
+	parser.add_argument('day_code', help='Key for coordinate data')
+	parser.add_argument('base_dir', help='Base directory containing fit subfolders')
+	parser.add_argument('-o', '--remark', default='', help='Remark added to output image name')
+	return parser.parse_args()
 
 if __name__ == "__main__":
+	args = parse_arguments()
+
 	# Define file paths and coordinate key
-	day_code = 'day_11.86' # Key for coordinate data
-	FILEPATH_1 = os.path.join("/home/linfel/linfel_data/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
-	FILEPATH_2 = f"/home/linfel/linfel_data/shortterm_anal/{day_code}_260-380/I_fit.h5"
-	output_dir = f"/home/linfel/linfel_data/shortterm_anal/{day_code}_260-380"
+	day_code = args.day_code
+	FILEPATH_1 = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
+	base_dir = args.base_dir
+	remark = args.remark
 
 	# Load and process Image 1 (This sets the primary coordinate system)
 	log10_hst, extent_1, pixel_km_1, nx_1, ny_1 = load_and_preprocess_fits(FILEPATH_1, day_code)
+	if log10_hst is None: print("Error: failed to load HST image."); exit(1)
 
-	# Load and process Image 2
-	log10_I_fit, nx_2, ny_2 = load_and_preprocess_h5(FILEPATH_2, 'intensity')
+	points = select_tail_points(log10_hst, extent_1)
+	if points is None: print("Error: failed to select tail points."); exit(1)
 
-	if log10_hst is not None and log10_I_fit is not None:
-		# Ensure both images are the same size before proceeding
+	# Find all I_fit.h5 files inside subfolders
+	fit_files = sorted(glob.glob(os.path.join(base_dir, "*", "I_fit.h5")))
+	if not fit_files: print(f"No I_fit.h5 files found under {base_dir}"); exit(1)
+
+	for FILEPATH_2 in fit_files:
+		output_dir = os.path.dirname(FILEPATH_2)
+		log10_I_fit, nx_2, ny_2 = load_and_preprocess_h5(FILEPATH_2, 'intensity')
+
+		if log10_I_fit is None:
+				print(f"Skipping {FILEPATH_2}: failed to load I_fit.")
+				continue
+
 		if log10_hst.shape != log10_I_fit.shape:
-			print("Error: The two image arrays must have the same shape for comparison.")
-		else:
-			# Execute the main measurement and plotting function
-			measure_tail_intensity(log10_hst, log10_I_fit, extent_1, nx_1, ny_1, output_dir)
+				print(f"Skipping {FILEPATH_2}: shape mismatch. "
+							f"HST shape = {log10_hst.shape}, "
+							f"I_fit shape = {log10_I_fit.shape}"
+				); continue
+
+		measure_tail_intensity(log10_hst, log10_I_fit, points, extent_1, nx_1, ny_1, output_dir, remark)
