@@ -1,4 +1,4 @@
-import os
+import os, glob
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -111,8 +111,7 @@ def plot_w(wdir, segments=[slice(None)]):
 
 
 if __name__ == "__main__":
-	start = 260
-	for step in [8, 4, 2, 1]:
-		for stop in [380, 430, 480]:	
-			wdir =f"/home/linfel/linfel_data/shortterm_anal/day_11.86_fabio_least_sq_optimize_const_albedo/day_11.86_{start}-{stop}_step{step}"
-			plot_w(wdir)
+	base_dir = "/Users/linfel/didymos/shortterm_anal/day_5.70_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm"
+	sub_dirs = sorted(glob.glob(os.path.join(base_dir, "*")))
+	for wdir in sub_dirs:
+		plot_w(wdir)

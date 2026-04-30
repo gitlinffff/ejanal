@@ -37,12 +37,12 @@ def select_area_and_get_indices(image_array, extent, nx, ny, mask_filepath=None)
     # (The plotting and ginput logic remains the same as before to get vertices_km)
     
     # ... [Interactive drawing logic to get vertices_km, requires figure setup] ...
-    # Placeholder for brevity, assume vertices_km is obtained interactively:
+    # Placeholder for brevity, assume vertices_km is obtained interactively
     
     # --- Start Interactive Drawing ---
-    fig, ax = plt.subplots(figsize=(10, 10))
-    # Display the original (not log10) data for visual selection if possible, or use log10_hst
-    ax.imshow(image_array, origin='lower', cmap='cividis', vmin=-14, vmax=np.nanmax(image_array), extent=extent)
+    fig, ax = plt.subplots(figsize=(12, 12))
+    ax.imshow(image_array, origin='lower', cmap='cividis', vmin=-8, vmax=-2, extent=extent)
+    ax.set_xlim(-1000, 2250); ax.set_ylim(-1000, 1300)
     ax.set_title('Click to define polygon vertices. Press Enter when finished.')
     plt.show(block=False) 
     
@@ -202,7 +202,7 @@ def plot_selected_region(log10_hst, polygon_mask_1d, extent, output_dir, day_cod
         X, Y, masked_data, 
         cmap='cividis', 
         shading='auto', 
-        vmin=-14, # Using the typical dim limit from your previous code
+        vmin=-8, # Using the typical dim limit from your previous code
         vmax=np.nanmax(log10_hst) # Max value from the original data
     )
 

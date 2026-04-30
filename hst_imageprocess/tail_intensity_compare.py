@@ -103,9 +103,8 @@ def select_tail_points(image_array, extent):
 
 	#cbar = fig.colorbar(img_plot, ax=ax, orientation='horizontal', fraction=0.046, pad=0.04)
 	#cbar.set_label('$\log_{10}$ (Pixel Value)')
-
-	ax.set_xlabel('X Distance (km)')
-	ax.set_ylabel('Y Distance (km)')
+	ax.set_xlim(-1000, 2200); ax.set_ylim(-1000, 1000)
+	ax.set_xlabel('X Distance (km)'); ax.set_ylabel('Y Distance (km)')
 	ax.set_title('HST Image: Click to define tail line (Start and End)')
 
 	print("--- INSTRUCTIONS ---")
@@ -116,7 +115,6 @@ def select_tail_points(image_array, extent):
 
 	try:
 		points = plt.ginput(2, timeout=90)
-		plt.close(fig)
 	except RuntimeError:
 		print("\nSelection timed out or window closed.")
 		plt.close(fig)
@@ -124,7 +122,16 @@ def select_tail_points(image_array, extent):
 
 	if len(points) < 2:
 		print("\nError: Did not select two points.")
+		plt.close(fig)
 		return None
+
+	# Plot selected points
+	x_pts = [p[0] for p in points]
+	y_pts = [p[1] for p in points]
+	ax.scatter(x_pts, y_pts, color='red', s=20)
+	ax.plot(x_pts, y_pts, color='red', linestyle='--', alpha=0.3)
+	plt.pause(3)
+	plt.close(fig)
 
 	return points
 

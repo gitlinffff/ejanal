@@ -49,19 +49,20 @@ def process_hst(hst_file, day_code, output_dir):
 
 	# Plot HST observation
 	plt.figure(figsize=(8, 8))
-	pc = plt.pcolormesh(X, Y, log10_hst, cmap='cividis', shading='auto', vmin=-8, vmax=np.nanmax(log10_hst))
+	pc = plt.pcolormesh(X, Y, log10_hst, cmap='cividis', shading='auto', vmin=-8, vmax=-2)#np.nanmax(log10_hst))
 
-	cbar = plt.colorbar(pc, orientation='horizontal', pad=0.1, shrink=0.8, aspect=30)  # pad adjusts spacing
-	cbar.set_label(r'$\log_{10}$(Pixel Value)')
 	
-	plt.gca().set_aspect('equal', adjustable='box')
 	plt.xlabel('X Distance (km)')
 	plt.ylabel('Y Distance (km)')
 	plt.title(f'HST Image on {utc_mid}')
 	plt.grid(True, linestyle='--', linewidth=0.1, color='red', alpha=0.7)
-	plt.tight_layout()
+	plt.gca().set_aspect('equal', adjustable='box')
 
-	plt.savefig(os.path.join(output_dir, f'hst_image_{day_code}.png'), dpi=300, bbox_inches='tight')
+	cbar = plt.colorbar(pc, orientation='horizontal', pad=0.07, shrink=0.6, aspect=30)  # pad adjusts spacing
+	cbar.set_label(r'$\log_{10}$(Brightness) [$W m^{-2} \mu m^{-1} sr^{-1}$]')
+
+	plt.tight_layout()
+	plt.savefig(os.path.join(output_dir, f'hst_image_{day_code}.png'), dpi=300, bbox_inches='tight', pad_inches=0.1)
 	#plt.show()
 	plt.close()
 
@@ -449,21 +450,21 @@ def load_array_from_h5(file_path, data_name):
 
 def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	# configure file paths
-	HST_FILE = os.path.join("/home/linfel/linfel_data/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
+	HST_FILE = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
 	
-	SIMU_DATA_DIR = ("/home/linfel/linfel_data/"
+	SIMU_DATA_DIR = ("/Users/linfel/didymos/"
 									 f"data_high_shortterm_snapshot_data/{day_code}_bldrm_interp")
 	RUN_NUMBERS = range(start, stop+1, step)
 
-	DAY0_FILE = "/home/linfel/linfel_data/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
+	DAY0_FILE = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	
-	MASK_FILE = f"/home/linfel/linfel_data/shortterm_anal/{day_code}/clip_hst_nucleus_removed_1dmask.npy"
+	ROI_FILE = f"/Users/linfel/didymos/shortterm_anal/{day_code}/clip_hst_NuclOn_1dmask.npy"
 	
-	OUTPUT_DIR =f"/home/linfel/linfel_data/shortterm_anal/{day_code}_fabio_least_sq_optimize_const_albedo/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/shortterm_anal/{day_code}_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-	print(f"\n{'='*40}\nRunning {day_code}{' '*5}{start}--{stop}{' '*5}step={step}\n{'='*40}")
+	print(f"\n{'='*42}\nRunning {day_code}{' '*5}{start}--{stop}{' '*5}step={step}\n{'='*42}")
 
 	# process HST image
 	hst_data, log10_hst, x_km, y_km, pixel_km = process_hst(HST_FILE, day_code, OUTPUT_DIR)
@@ -480,7 +481,8 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	#return
 
 	# load the 1D flat ROI (Region of Interest)
-	roi_flat = np.load(MASK_FILE)
+	roi_flat = np.load(ROI_FILE)
+	print(f"ROI file: {ROI_FILE}", flush=True)
 	
 	# fit the weights
 	weights, errors, I_fit = fit_weight(sim_stack, hst_data, roi_flat)
@@ -567,11 +569,11 @@ def fit_different_regions():
 def get_HST_image():
 	#day_list = ["day_0.34", "day_0.74", "day_1.14", "day_1.74", "day_2.15", "day_3.72", "day_4.72"]
 	#day_list = ["day_5.70", "day_11.86", "day_14.91", "day_64.44"]
-	day_list = ["day_64.44"]
+	day_list = ["day_14.91"]
 	
 	for day_code in day_list:
-		hst_file = os.path.join("/home/linfel/linfel_data/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
-		output_dir = f"/home/linfel/linfel_data/longterm_anal/{day_code}"
+		hst_file = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
+		output_dir = f"/Users/linfel/didymos/shortterm_anal/{day_code}"
 		os.makedirs(output_dir, exist_ok=True)
 		
 		# process HST image
@@ -606,8 +608,8 @@ def batch_run1():
 
 def batch_run2():
 	for step in [8, 4, 2, 1]:
-		for stop in [380, 430, 480]:
-			simple_run("day_11.86", start=260, stop=stop, step=step, remark=f"step{step}")
+		for stop in [410, 450, 490]:
+			simple_run("day_14.91", start=270, stop=stop, step=step, remark=f"step{step}")
 
 if __name__ == "__main__":
 	batch_run2()

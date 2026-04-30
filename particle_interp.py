@@ -92,14 +92,15 @@ def run_batch_interp():
 	interpolation between (run_020, run_021), (run_021, run_022), (run_022, run_023), ...
 	"""
 	# input data directory
-	day_code = 'day_64.44'
-	simu_data_dir = (f"/home/linfel/linfel_data/"
-									 f"data_high_longterm_snapshot_data/{day_code}")
-	RUN_NUMBERS = list(range(48,50)) 
+	day_code = 'day_14.91'
+	simu_data_dir = (f"/Users/linfel/didymos/"
+									 f"data_high_shortterm_snapshot_data/{day_code}_bldrm")
+	RUN_NUMBERS = list(range(1,50)) 
 
 	# output directory
-	output_dir = (f"/home/linfel/linfel_data/data_high_longterm_snapshot_data/"
-								f"{day_code}_interp")
+	parent_dir = os.path.dirname(simu_data_dir)
+	base_name = os.path.basename(simu_data_dir)
+	output_dir = os.path.join(parent_dir, base_name + "_interp")
 	os.makedirs(output_dir, exist_ok=True)
 	
 	# Interpolation coefficient (0.0 <= alpha <= 0.9)
