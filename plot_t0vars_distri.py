@@ -4,7 +4,21 @@ import os, pickle
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as colors
-from divide_ejectacone import load_particle_data
+
+def load_particle_data(filepath):
+  """
+  Loads particle data (ID, position) and radius from a pickled file.
+  """
+  try:
+    with open(filepath, 'rb') as f:
+      data = pickle.load(f)
+      #p_t = data['p_t'][0]  # p_t is 2D array: [ID, x, y, z, vx, vy, vz]
+      #radius_dust = data['radius_dust'] # radius_dust is the single radius value for this set
+      #return p_t, radius_dust
+      return data
+  except FileNotFoundError:
+    print(f"Error: File not found at {file_path}")
+    return None
 
 def get_r_sky_north():
 	# matrix convert vector from 'Sun Body Center' to 'Didymos System Barycenter'

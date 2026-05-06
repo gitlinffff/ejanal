@@ -204,60 +204,61 @@ def plot_para_perp_density(v_para, v_perp, speeds, s_bound, title, out_path, xla
 	plt.savefig(out_path, dpi=300, bbox_inches='tight')
 	plt.close()
 
-# --- Execution ---
-OUTPUT_DIR = "/home/linfel/linfel_data/shortterm_anal/day_11.86_bldrm"
-DATA_DIR = "/home/linfel/linfel_data/data_high_shortterm_snapshot_data/day_11.86_bldrm"
-T0_FILE = "/home/linfel/linfel_data/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
-os.makedirs(OUTPUT_DIR, exist_ok=True)
+if __name__ == "__main__":
+	# --- Execution ---
+	OUTPUT_DIR = "/home/linfel/linfel_data/shortterm_anal/day_11.86_bldrm"
+	DATA_DIR = "/home/linfel/linfel_data/data_high_shortterm_snapshot_data/day_11.86_bldrm"
+	T0_FILE = "/home/linfel/linfel_data/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
+	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-t0_df = get_T0_vars(T0_FILE)
-df_filtered = process_data(DATA_DIR, 33, t0_df)
+	t0_df = get_T0_vars(T0_FILE)
+	df_filtered = process_data(DATA_DIR, 33, t0_df)
 
-# --- Configuration Set ---
-plot_configs = {  # dust velocity is relative to Dimor or DSB
-	'Dimorphos': {
-		'v_vecs': np.stack(df_filtered['v_dimor'].values),
-		'speed': df_filtered['speed_dimor'].values,
-		'v_dist_imp': np.stack(df_filtered['v_dist_dimor_imp'].values),
-		'v_dist_srp': np.stack(df_filtered['v_dist_dimor_srp'].values),
-		's_bound': 0.15,
-		'prefix': 'dimor'
-	},
-	'DSB': {
-		'v_vecs': np.stack(df_filtered['v_dsb'].values),
-		'speed': df_filtered['speed_dsb'].values,
-		'v_dist_imp': np.stack(df_filtered['v_dist_dsb_imp'].values),
-		'v_dist_srp': np.stack(df_filtered['v_dist_dsb_srp'].values),
-		's_bound': 0.2504,
-		'prefix': 'dsb'
+	# --- Configuration Set ---
+	plot_configs = {  # dust velocity is relative to Dimor or DSB
+		'Dimorphos': {
+			'v_vecs': np.stack(df_filtered['v_dimor'].values),
+			'speed': df_filtered['speed_dimor'].values,
+			'v_dist_imp': np.stack(df_filtered['v_dist_dimor_imp'].values),
+			'v_dist_srp': np.stack(df_filtered['v_dist_dimor_srp'].values),
+			's_bound': 0.15,
+			'prefix': 'dimor'
+		},
+		'DSB': {
+			'v_vecs': np.stack(df_filtered['v_dsb'].values),
+			'speed': df_filtered['speed_dsb'].values,
+			'v_dist_imp': np.stack(df_filtered['v_dist_dsb_imp'].values),
+			'v_dist_srp': np.stack(df_filtered['v_dist_dsb_srp'].values),
+			's_bound': 0.2504,
+			'prefix': 'dsb'
+		}
 	}
-}
 
-# --- Execution Loop ---
-for frame, cfg in plot_configs.items():
-	# 1. 1x3 Projections
-	plot_velocity_projections(
-		cfg['v_vecs'], cfg['speed'], cfg['s_bound'],
-		f"{frame}-Relative Velocity Projections",
-		os.path.join(OUTPUT_DIR, f"{cfg['prefix']}_v_projections.png")
-	)
+	# --- Execution Loop ---
+	for frame, cfg in plot_configs.items():
+		# 1. 1x3 Projections
+		plot_velocity_projections(
+			cfg['v_vecs'], cfg['speed'], cfg['s_bound'],
+			f"{frame}-Relative Velocity Projections",
+			os.path.join(OUTPUT_DIR, f"{cfg['prefix']}_v_projections.png")
+		)
 
-	# 2. Parallel/Perpendicular relative to Impact
-	plot_para_perp_density(
-		cfg['v_dist_imp'][:, 0], cfg['v_dist_imp'][:, 1], 
-		cfg['speed'], cfg['s_bound'],
-		f"Ejecta Velocity Distribution (Impact Direction) {frame}-rel.",
-		os.path.join(OUTPUT_DIR, f"{cfg['prefix']}_v_dist_impact.png"),
-		"$v_{\parallel, \t{Impact}}$"
-	)
+		# 2. Parallel/Perpendicular relative to Impact
+		plot_para_perp_density(
+			cfg['v_dist_imp'][:, 0], cfg['v_dist_imp'][:, 1], 
+			cfg['speed'], cfg['s_bound'],
+			f"Ejecta Velocity Distribution (Impact Direction) {frame}-rel.",
+			os.path.join(OUTPUT_DIR, f"{cfg['prefix']}_v_dist_impact.png"),
+			"$v_{\parallel, \t{Impact}}$"
+		)
 
-	# 3. Parallel/Perpendicular relative to SRP
-	plot_para_perp_density(
-		cfg['v_dist_srp'][:, 0], cfg['v_dist_srp'][:, 1], 
-		cfg['speed'], cfg['s_bound'],
-		f"Ejecta Velocity Distribution (SRP Direction) {frame}-rel.",
-		os.path.join(OUTPUT_DIR, f"{cfg['prefix']}_v_dist_srp.png"),
-		"$v_{\parallel, \t{SRP}}$"
-	)
+		# 3. Parallel/Perpendicular relative to SRP
+		plot_para_perp_density(
+			cfg['v_dist_srp'][:, 0], cfg['v_dist_srp'][:, 1], 
+			cfg['speed'], cfg['s_bound'],
+			f"Ejecta Velocity Distribution (SRP Direction) {frame}-rel.",
+			os.path.join(OUTPUT_DIR, f"{cfg['prefix']}_v_dist_srp.png"),
+			"$v_{\parallel, \t{SRP}}$"
+		)
 
-print(f"Success: All plots saved to {OUTPUT_DIR}")
+	print(f"Success: All plots saved to {OUTPUT_DIR}")
