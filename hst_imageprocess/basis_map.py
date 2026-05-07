@@ -141,9 +141,10 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, day_code):
 		d_PS = np.linalg.norm(r_dust2sun, axis=1)
 
 		# Particle single scattering albedo
-		size_para = 2 * np.pi * radius_dust / lambda0
-		qext, qsca, qback, g = mie.efficiencies_mx(m, size_para)
-		omega = qsca/qext
+		#size_para = 2 * np.pi * radius_dust / lambda0
+		#qext, qsca, qback, g = mie.efficiencies_mx(m, size_para)
+		#omega = qsca/qext
+		omega = 0.15 # use constant particle albedo
 
 		# phase angle
 		cos_alpha = np.einsum('ij,ij->i', r_dust2sun, r_dust2earth) / (d_PC * d_PS) # cos phase angle
