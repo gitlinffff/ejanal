@@ -117,7 +117,7 @@ def plot_w_r_auto(radius, weights, errors, wdir):
 
 def plot_w(wdir):
 	"""Plot from w_r.csv using automatic one-break piecewise fitting."""
-	filepath = os.path.join(wdir, "w_r_piecewise_k1_-1.5_k2_-2.7_rb_3.0mm.csv")
+	filepath = os.path.join(wdir, "w_r.csv")
 	if not os.path.exists(filepath):
 		print(f"Error: {filepath} not found.")
 		return
@@ -126,14 +126,14 @@ def plot_w(wdir):
 	plot_w_r_auto(
 		df["radius"].to_numpy(),
 		df["weights"].to_numpy(),
-		np.zeros_like(df["weights"].to_numpy()),
+		df["errors"].to_numpy(),
 		wdir,
 	)
 	print("Plot saved as w_r.png")
 
 
 if __name__ == "__main__":
-	base_dir = "/Users/linfel/didymos/shortterm_anal/moreno_compare/day_11.86_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm"
+	base_dir = "/Users/linfel/didymos/shortterm_anal/day_11.86_powerlaw_constrained_fit"
 	sub_dirs = sorted(glob.glob(os.path.join(base_dir, "*")))
 	for wdir in sub_dirs:
 		plot_w(wdir)

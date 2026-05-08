@@ -143,13 +143,12 @@ def main():
 	day_code = "day_11.86"
 	remark = "lowertail"
 	fit_root_dir = "/Users/linfel/didymos/shortterm_anal/day_11.86_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm"
-	moreno_root_dir = "/Users/linfel/didymos/shortterm_anal/moreno_compare/day_11.86_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm"
+	moreno_root_dir = "/Users/linfel/didymos/shortterm_anal/day_11.86_powerlaw_constrained_fit"
 	run_names = [
 		"day_11.86_260-380_step1",
-		"day_11.86_260-430_step1",
-		"day_11.86_260-480_step1",
+		#"day_11.86_260-430_step1",
+		#"day_11.86_260-480_step1",
 	]
-	synthesized_filename = "I_piecewise_k1_-1.5_k2_-2.7_rb_3.0mm.h5"
 
 	hst_path = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
 	log10_hst, extent, nx, ny = load_and_preprocess_fits(hst_path, day_code)
@@ -164,7 +163,7 @@ def main():
 		fit_dir = os.path.join(fit_root_dir, run_name)
 		moreno_dir = os.path.join(moreno_root_dir, run_name)
 		fit_path = os.path.join(fit_dir, "I_fit.h5")
-		synthesized_path = os.path.join(moreno_dir, synthesized_filename)
+		synthesized_path = os.path.join(moreno_dir, "I_fit.h5")
 
 		log10_fit = load_and_preprocess_h5(fit_path, "intensity")
 		log10_synthesized = load_and_preprocess_h5(synthesized_path, "intensity")
