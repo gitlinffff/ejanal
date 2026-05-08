@@ -122,9 +122,9 @@ def measure_tail_intensity(image_arrays, labels, points, extent, nx, ny, output_
 	plt.figure(figsize=(10, 2.5))
 	font_size = 12
 	styles = [
-		("k-", 2),
-		("r--", 2),
-		("b-.", 2),
+		("k-", 1.5),
+		("r--", 1.5),
+		("b-.", 1.5),
 	]
 
 	for (_, intensity_profile), label, (style, linewidth) in zip(profiles, labels, styles):
@@ -132,6 +132,7 @@ def measure_tail_intensity(image_arrays, labels, points, extent, nx, ny, output_
 
 	plt.xlabel("Distance Along Tail (km)", fontsize=font_size + 2)
 	plt.ylabel(r"($\log_{10}$ Pixel Value)", fontsize=font_size)
+	plt.ylim(bottom=-15)
 	plt.grid(True, linestyle="--", alpha=0.7)
 	plt.legend(fontsize=font_size)
 	plt.savefig(os.path.join(output_dir, f"tail_scan_{remark}.png"), dpi=300, bbox_inches="tight")
