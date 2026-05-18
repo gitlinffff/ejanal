@@ -69,6 +69,7 @@ def compute_filtered_cloud_distance(snapshot_file, t0_df, day_code, speed_limit=
 			"speed_dsb_max_mps": speed_limit,
 			"distance_centroid_m": np.nan,
 			"distance_mean_particle_m": np.nan,
+			"distance_variance_particle_m2": np.nan,
 		}
 
 	selected_mask = np.isin(dust_ids, t0_subset.index.to_numpy())
@@ -79,7 +80,9 @@ def compute_filtered_cloud_distance(snapshot_file, t0_df, day_code, speed_limit=
 	distance_centroid = np.linalg.norm(cloud_centroid)
 
 	# Also record the mean particle distance for inspection.
-	distance_mean_particle = np.mean(np.linalg.norm(r_selected, axis=1))
+	particle_distances = np.linalg.norm(r_selected, axis=1)
+	distance_mean_particle = np.mean(particle_distances)
+	distance_variance_particle = np.var(particle_distances)
 
 	return {
 		"run_idx": int(os.path.basename(snapshot_file).split("_")[0]),
@@ -91,6 +94,7 @@ def compute_filtered_cloud_distance(snapshot_file, t0_df, day_code, speed_limit=
 		"speed_dsb_max_mps": speed_limit,
 		"distance_centroid_m": float(distance_centroid),
 		"distance_mean_particle_m": float(distance_mean_particle),
+		"distance_variance_particle_m2": float(distance_variance_particle),
 	}
 
 
@@ -120,6 +124,7 @@ def process_day(day_code, data_dir, run_numbers, t0_df, speed_limit=SPEED_DSB_MA
 				"speed_dsb_max_mps",
 				"distance_centroid_m",
 				"distance_mean_particle_m",
+				"distance_variance_particle_m2",
 			]
 		)
 
@@ -140,25 +145,46 @@ def plot_multi_epoch_radius_distance(
 	output_dir,
 	speed_limit,
 	metric_col="distance_centroid_m",
+	variance_col=None,
 ):
 	os.makedirs(output_dir, exist_ok=True)
 	plt.figure(figsize=(8, 6))
 
 	for day_code, df in day_frames.items():
 		plot_df = df[(df["radius_m"] > 0) & (df[metric_col] > 0)].copy()
+		if variance_col is not None:
+			plot_df = plot_df[plot_df[variance_col] >= 0].copy()
 		if plot_df.empty:
 			print(f"Skip plot for {day_code}: no valid filtered data.", flush=True)
 			continue
 
-		plt.loglog(
-			plot_df[metric_col] / 1e3,
-			plot_df["radius_m"],
-			marker="o",
-			linestyle="-",
-			label=day_code,
-			alpha=0.9,
-		)
+		x_values_km = plot_df[metric_col] / 1e3
+		if variance_col is not None:
+			# Calculate standard deviation (sigma) from variance
+			stddev_km = np.sqrt(plot_df[variance_col]) / 1e3
+			plt.errorbar(
+				x_values_km,
+				plot_df["radius_m"],
+				xerr=stddev_km,
+				fmt="o-",
+				ms=5,
+				label=day_code,
+				alpha=0.7,
+				capsize=3,
+			)
+		else:
+			plt.loglog(
+				x_values_km,
+				plot_df["radius_m"],
+				marker="o",
+				linestyle="-",
+				ms=5,
+				label=day_code,
+				alpha=0.9,
+			)
 
+	plt.xscale("log")
+	plt.yscale("log")
 	plt.xlabel("Distance to DSB (km)")
 	plt.ylabel("Particle Radius (m)")
 	#plt.title(rf"Size Sorting for Initial $v_{{DSB}} < {speed_limit}$ m/s")
@@ -233,7 +259,13 @@ def main():
 		export_day_csv(df, args.output_dir, day_code)
 		day_frames[day_code] = df
 
-	plot_multi_epoch_radius_distance(day_frames, args.output_dir, args.speed_limit, "distance_mean_particle_m")
+	plot_multi_epoch_radius_distance(
+		day_frames,
+		args.output_dir,
+		args.speed_limit,
+		"distance_centroid_m",
+		"distance_variance_particle_m2",
+	)
 
 
 if __name__ == "__main__":
