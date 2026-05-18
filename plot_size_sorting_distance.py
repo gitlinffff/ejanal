@@ -167,7 +167,7 @@ def plot_multi_epoch_radius_distance(
 		plt.legend()
 	plt.tight_layout()
 
-	plot_path = os.path.join(output_dir, "distance_radius_multi_epoch.png")
+	plot_path = os.path.join(output_dir, "distance_radius_multi_epoch_5.png")
 	plt.savefig(plot_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
 	plt.close()
 	print(f"Saved plot: {plot_path}", flush=True)
