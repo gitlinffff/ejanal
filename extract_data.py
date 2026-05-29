@@ -60,7 +60,7 @@ def extract_single_day(day):
 	bldID_path = "/home/linfel/linfel_turbo/rebound_exp/datahigh_boulder_hash.csv"
 	
 	TARGET_DAY = np.array([float(day)])
-	RUN_NUMBERS = [25, 28, 29, 30, 34, 35, 36, 37, 38, 39, 40]
+	RUN_NUMBERS = range(1, 51)
 
 	extract(DATA_ROOTDIR, OUTPUT_DIR, TARGET_DAY, RUN_NUMBERS, bldID_path)
 
@@ -71,5 +71,5 @@ def batch_extract_single_day():
 		extract_single_day(day)
 
 if __name__ == "__main__":
-	#extract_single_day("198.58")
-	batch_extract_single_day()
+	extract_single_day("64.44")
+	#batch_extract_single_day()
