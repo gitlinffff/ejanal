@@ -6,25 +6,33 @@ import numpy as np
 import pandas as pd
 
 
-def fit_log_line(radius, weights):
+def fit_log_line(radius, weights, errors):
 	"""Fit log10(weights) = slope * log10(radius) + intercept."""
 	log_r = np.log10(radius)
 	log_w = np.log10(weights)
+	log_w_err = errors / (weights * np.log(10.0))
+	valid = np.isfinite(log_r) & np.isfinite(log_w) & np.isfinite(log_w_err) & (log_w_err > 0)
+	log_r = log_r[valid]
+	log_w = log_w[valid]
+	log_w_err = log_w_err[valid]
 	A = np.vstack([log_r, np.ones(len(log_r))]).T
-	slope, intercept = np.linalg.lstsq(A, log_w, rcond=None)[0]
+	W = np.diag(1.0 / log_w_err**2)
+	cov = np.linalg.inv(A.T @ W @ A)
+	slope, intercept = cov @ (A.T @ W @ log_w)
 	residuals = log_w - (slope * log_r + intercept)
-	return slope, intercept, np.linalg.norm(residuals)
+	slope_err = np.sqrt(cov[0, 0])
+	return slope, intercept, slope_err, np.linalg.norm(residuals)
 
 
-def evaluate_piecewise_fit(radius, weights, min_points=4):
+def evaluate_piecewise_fit(radius, weights, errors, min_points=4):
 	"""
 	Choose between a single fit and a two-piece fit with one transition.
 
 	The transition index is the last point in the left segment.
 	"""
-	full_fit = fit_log_line(radius, weights)
+	full_fit = fit_log_line(radius, weights, errors)
 	best = {
-		"error": full_fit[2],
+		"error": full_fit[3],
 		"segments": [(slice(None), full_fit)],
 		"transition_idx": None,
 	}
@@ -34,9 +42,9 @@ def evaluate_piecewise_fit(radius, weights, min_points=4):
 		return best
 
 	for split_idx in range(min_points - 1, n_points - min_points):
-		left_fit = fit_log_line(radius[: split_idx + 1], weights[: split_idx + 1])
-		right_fit = fit_log_line(radius[split_idx + 1 :], weights[split_idx + 1 :])
-		total_error = np.hypot(left_fit[2], right_fit[2])
+		left_fit = fit_log_line(radius[: split_idx + 1], weights[: split_idx + 1], errors[: split_idx + 1])
+		right_fit = fit_log_line(radius[split_idx + 1 :], weights[split_idx + 1 :], errors[split_idx + 1 :])
+		total_error = np.hypot(left_fit[3], right_fit[3])
 		if total_error < best["error"]:
 			best = {
 				"error": total_error,
@@ -50,17 +58,17 @@ def evaluate_piecewise_fit(radius, weights, min_points=4):
 	return best
 
 
-def select_fit_core(radius, weights, min_points=8, max_trim_fraction=0.18, trim_penalty=0.005):
+def select_fit_core(radius, weights, errors, min_points=8, max_trim_fraction=0.18, trim_penalty=0.005):
 	"""
 	Trim hooked end points and keep one contiguous core for fitting.
 	"""
 	n_points = len(radius)
 	if n_points <= min_points:
-		return slice(None), evaluate_piecewise_fit(radius, weights)
+		return slice(None), evaluate_piecewise_fit(radius, weights, errors)
 
 	max_trim = min(max(3, int(np.ceil(n_points * max_trim_fraction))), n_points - min_points)
 	best_slice = slice(None)
-	best_fit = evaluate_piecewise_fit(radius, weights)
+	best_fit = evaluate_piecewise_fit(radius, weights, errors)
 	best_score = best_fit["error"] / np.sqrt(n_points)
 
 	for left_trim in range(max_trim + 1):
@@ -72,7 +80,8 @@ def select_fit_core(radius, weights, min_points=8, max_trim_fraction=0.18, trim_
 
 			core_radius = radius[start:stop]
 			core_weights = weights[start:stop]
-			fit_choice = evaluate_piecewise_fit(core_radius, core_weights)
+			core_errors = errors[start:stop]
+			fit_choice = evaluate_piecewise_fit(core_radius, core_weights, core_errors)
 			score = fit_choice["error"] / np.sqrt(len(core_radius)) + trim_penalty * (left_trim + right_trim)
 			if score < best_score:
 				best_score = score
@@ -153,9 +162,11 @@ def build_summary_row(wdir, fit_radius, fit_choice):
 		"fit1_start_radius": fit_radius[0],
 		"fit1_end_radius": fit_radius[-1],
 		"fit1_slope": fit_choice["segments"][0][1][0],
+		"fit1_slope_error": fit_choice["segments"][0][1][2],
 		"fit2_start_radius": np.nan,
 		"fit2_end_radius": np.nan,
 		"fit2_slope": np.nan,
+		"fit2_slope_error": np.nan,
 	}
 
 	if fit_choice["transition_idx"] is not None:
@@ -166,9 +177,11 @@ def build_summary_row(wdir, fit_radius, fit_choice):
 				"fit1_start_radius": fit_radius[left_slice][0],
 				"fit1_end_radius": fit_radius[left_slice][-1],
 				"fit1_slope": left_fit[0],
+				"fit1_slope_error": left_fit[2],
 				"fit2_start_radius": fit_radius[right_slice][0],
 				"fit2_end_radius": fit_radius[right_slice][-1],
 				"fit2_slope": right_fit[0],
+				"fit2_slope_error": right_fit[2],
 			}
 		)
 
@@ -182,7 +195,7 @@ def plot_w_r_auto(radius, weights, errors, wdir):
 	weights = weights[order]
 	errors = errors[order]
 
-	core_slice, _ = select_fit_core(radius, weights)
+	core_slice, _ = select_fit_core(radius, weights, errors)
 	fit_mask = np.zeros(len(radius), dtype=bool)
 	fit_mask[core_slice] = True
 	core_radius = radius[core_slice]
@@ -191,14 +204,15 @@ def plot_w_r_auto(radius, weights, errors, wdir):
 	fit_mask[np.flatnonzero(fit_mask)] = core_mask
 	fit_radius = radius[fit_mask]
 	fit_weights = weights[fit_mask]
-	fit_choice = evaluate_piecewise_fit(fit_radius, fit_weights)
+	fit_errors = errors[fit_mask]
+	fit_choice = evaluate_piecewise_fit(fit_radius, fit_weights, fit_errors)
 
 	plt.figure(figsize=(8, 6))
 	colors = ["#8c564b", "#ff7f0e"]
-	for idx, (ss, (slope, intercept, _)) in enumerate(fit_choice["segments"]):
+	for idx, (ss, (slope, intercept, slope_err, _)) in enumerate(fit_choice["segments"]):
 		xp = fit_radius[ss]
 		fit_line = 10 ** intercept * xp ** slope
-		label = f"Power Law Fit {idx + 1} (slope={slope:.2f})"
+		label = f"Power Law Fit {idx + 1} (slope={slope:.2f}±{slope_err:.2f})"
 		plt.loglog(xp, fit_line, "--", color=colors[idx % len(colors)], zorder=10, label=label)
 
 	plt.errorbar(
@@ -265,14 +279,12 @@ def process_base_dir(base_dir):
 	if not rows:
 		return None
 
-	summary_path = os.path.join(base_dir, "w_r_fit_summary.csv")
+	summary_path = os.path.join(base_dir, "w_r_fit_summary_1.csv")
 	pd.DataFrame(rows).to_csv(summary_path, index=False)
 	print(f"Summary saved as {summary_path}")
 	return summary_path
 
 
 if __name__ == "__main__":
-	base_dir ="/Users/linfel/didymos/shortterm_anal/day_14.91_fabio_BldRm_NuclRm_CstAlbd_Lst2Optm"
-	process_base_dir(base_dir)
-	base_dir ="/Users/linfel/didymos/shortterm_anal/day_14.91_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm"
+	base_dir="/Users/linfel/didymos/longterm_anal/day_64.44_fabio_BldRm_NuclRm_CstAlbd_Lst2Optm"
 	process_base_dir(base_dir)

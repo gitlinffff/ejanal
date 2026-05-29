@@ -33,6 +33,8 @@ def build_segment_table(summary_df):
 				"piece": 1,
 				"radius_start": row["fit1_start_radius"],
 				"radius_end": row["fit1_end_radius"],
+				"fit_slope": row["fit1_slope"],
+				"fit_slope_error": row["fit1_slope_error"],
 				"power_index": row["fit1_slope"] - 1.0,
 			}
 		)
@@ -44,11 +46,20 @@ def build_segment_table(summary_df):
 					"piece": 2,
 					"radius_start": row["fit2_start_radius"],
 					"radius_end": row["fit2_end_radius"],
+					"fit_slope": row["fit2_slope"],
+					"fit_slope_error": row["fit2_slope_error"],
 					"power_index": row["fit2_slope"] - 1.0,
 				}
 			)
 
-	return pd.DataFrame(segments)
+	segment_df = pd.DataFrame(segments)
+	reliable = (
+		segment_df["fit_slope"].notna()
+		& segment_df["fit_slope_error"].notna()
+		& (segment_df["fit_slope"] != 0)
+		& (segment_df["fit_slope_error"].abs() <= 0.2 * segment_df["fit_slope"].abs())
+	)
+	return segment_df[reliable].copy()
 
 
 def plot_piecewise_summary(segment_df, output_path):
@@ -56,15 +67,15 @@ def plot_piecewise_summary(segment_df, output_path):
 	days = sorted(segment_df["day_number"].unique())
 	steps = sorted(segment_df["step_number"].unique())
 	markers = ["o", "s", "^", "D", "v", "P", "X", "*"]
-	colors = plt.cm.tab10(np.linspace(0, 1, max(len(steps), 3)))[: len(steps)]
-	day_markers = {day: markers[idx % len(markers)] for idx, day in enumerate(days)}
-	step_colors = {step: colors[idx] for idx, step in enumerate(steps)}
+	colors = plt.cm.tab10(np.linspace(0, 0.8, max(len(days), 3)))[: len(days)]
+	day_colors = {day: colors[idx] for idx, day in enumerate(days)}
+	step_markers = {step: markers[idx % len(markers)] for idx, step in enumerate(steps)}
 
 	plt.figure(figsize=(11, 7))
 
 	for _, row in segment_df.iterrows():
-		color = step_colors[row["step_number"]]
-		marker = day_markers[row["day_number"]]
+		color = day_colors[row["day_number"]]
+		marker = step_markers[row["step_number"]]
 		linestyle = "-" if row["piece"] == 1 else "--"
 		x0 = row["radius_start"]
 		x1 = row["radius_end"]
@@ -95,17 +106,23 @@ def plot_piecewise_summary(segment_df, output_path):
 		Line2D(
 			[0],
 			[0],
-			marker=day_markers[day],
-			color="white",
-			markerfacecolor="0.55",
-			markeredgecolor="black",
-			markersize=8,
+			color=day_colors[day],
+			linewidth=2.5,
 			label=rf"$T_0$+{day:.2f}",
 		)
 		for day in days
 	]
 	step_handles = [
-		Line2D([0], [0], color=step_colors[step], linewidth=2.5, label=f"Step {step}")
+		Line2D(
+			[0],
+			[0],
+			marker=step_markers[step],
+			color="white",
+			markerfacecolor="0.55",
+			markeredgecolor="black",
+			markersize=8,
+			label=f"Step {step}",
+		)
 		for step in steps
 	]
 	piece_handles = [
@@ -147,9 +164,9 @@ def plot_piecewise_summary(segment_df, output_path):
 
 
 def main():
-	workspace_dir = "/Users/linfel/umich_proj/didymos/scix-ej/workspace"
-	pattern = os.path.join(workspace_dir, "day_*_w_r_fit_summary.csv")
-	output_path = os.path.join(workspace_dir, "piecewise_power_index_summary.png")
+	workdir = "/Users/linfel/didymos/shortterm_anal/power_index_summary/NuclRm"
+	pattern = os.path.join(workdir, "day_*_w_r_fit_summary.csv")
+	output_path = os.path.join(workdir, "piecewise_power_index_summary_5.png")
 
 	summary_df = load_summary_tables(pattern)
 	segment_df = build_segment_table(summary_df)

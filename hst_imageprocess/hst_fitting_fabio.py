@@ -49,12 +49,12 @@ def process_hst(hst_file, day_code, output_dir):
 
 	# Plot HST observation
 	plt.figure(figsize=(8, 8))
-	pc = plt.pcolormesh(X, Y, log10_hst, cmap='cividis', shading='auto', vmin=-8, vmax=-2)#np.nanmax(log10_hst))
+	pc = plt.pcolormesh(X, Y, log10_hst, cmap='cividis', shading='auto', vmin=-6, vmax=-2)#np.nanmax(log10_hst))
 
 	
 	plt.xlabel('X Distance (km)')
 	plt.ylabel('Y Distance (km)')
-	plt.title(f'HST Image on {utc_mid}')
+	plt.title(f'HST on {utc_mid}  {nx}*{ny} pixel: {pixel_km:.1f}km')
 	plt.grid(True, linestyle='--', linewidth=0.1, color='red', alpha=0.7)
 	plt.gca().set_aspect('equal', adjustable='box')
 
@@ -62,7 +62,7 @@ def process_hst(hst_file, day_code, output_dir):
 	cbar.set_label(r'$\log_{10}$(Brightness) [$W m^{-2} \mu m^{-1} sr^{-1}$]')
 
 	plt.tight_layout()
-	plt.savefig(os.path.join(output_dir, f'hst_image_{day_code}.png'), dpi=300, bbox_inches='tight', pad_inches=0.1)
+	plt.savefig(os.path.join(output_dir, f'hst_{day_code}.png'), dpi=300, bbox_inches='tight', pad_inches=0.1)
 	#plt.show()
 	plt.close()
 
@@ -453,14 +453,14 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	HST_FILE = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
 	
 	SIMU_DATA_DIR = ("/Users/linfel/didymos/"
-									 f"data_high_shortterm_snapshot_data/{day_code}_bldrm_interp")
+									 f"data_high_longterm_snapshot_data/{day_code}_interp")
 	RUN_NUMBERS = range(start, stop+1, step)
 
 	DAY0_FILE = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	
-	ROI_FILE = f"/Users/linfel/didymos/shortterm_anal/{day_code}/clip_hst_NuclOn_1dmask.npy"
+	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/clip_hst_NuclRm_1dmask.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/shortterm_anal/{day_code}_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_fabio_BldRm_NuclRm_CstAlbd_Lst2Optm__/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -569,11 +569,11 @@ def fit_different_regions():
 def get_HST_image():
 	#day_list = ["day_0.34", "day_0.74", "day_1.14", "day_1.74", "day_2.15", "day_3.72", "day_4.72"]
 	#day_list = ["day_5.70", "day_11.86", "day_14.91", "day_64.44"]
-	day_list = ["day_14.91"]
-	
+	#day_list = ["day_1.14", "day_5.70", "day_11.86", "day_14.91"]
+	day_list = ["day_64.44"]
 	for day_code in day_list:
 		hst_file = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
-		output_dir = f"/Users/linfel/didymos/shortterm_anal/{day_code}"
+		output_dir = f"/Users/linfel/didymos/longterm_anal/{day_code}"
 		os.makedirs(output_dir, exist_ok=True)
 		
 		# process HST image
@@ -608,8 +608,8 @@ def batch_run1():
 
 def batch_run2():
 	for step in [8, 4, 2, 1]:
-		for stop in [410, 450, 490]:
-			simple_run("day_14.91", start=270, stop=stop, step=step, remark=f"step{step}")
+		for stop in [460, 470, 480]:
+			simple_run("day_64.44", start=370, stop=stop, step=step, remark=f"step{step}")
 
 if __name__ == "__main__":
 	batch_run2()
