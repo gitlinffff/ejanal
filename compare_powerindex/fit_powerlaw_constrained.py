@@ -375,10 +375,10 @@ def load_array_from_h5(file_path, data_name):
 
 def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir, day0_file):
 	default_hst = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
-	default_simu = f"/Users/linfel/didymos/data_high_shortterm_snapshot_data/{day_code}_bldrm_interp"
+	default_simu = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	default_day0 = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
-	default_roi = f"/Users/linfel/didymos/shortterm_anal/{day_code}/clip_hst_NuclOn_1dmask.npy"
-	default_output = f"/Users/linfel/didymos/shortterm_anal/{day_code}_powerlaw_constrained_fit"
+	default_roi = f"/Users/linfel/didymos/longterm_anal/{day_code}/clip_hst_NuclRm_1dmask.npy"
+	default_output = f"/Users/linfel/didymos/longterm_anal/{day_code}_powerlaw_constrained_fit_NuclRm"
 
 	return {
 		"hst_path": hst_path or default_hst,
@@ -422,19 +422,20 @@ def run_constrained_fit(args):
 		radial_groups,
 	)
 
-	basis_map_ds = pack_simu_results(
-		maps=maps_radius_first,
-		radii=radii,
-		distances=distances,
-		counts=particle_counts,
-		radial_groups=radial_group_ids,
-		xedges=xedges,
-		yedges=yedges,
-		day_code=args.day_code,
-	)
-	basis_map_path = os.path.join(output_dir, f"basis_maps_{args.day_code}_{args.start}_{args.stop}.nc")
-	basis_map_ds.to_netcdf(basis_map_path, format="NETCDF4")
-	print(f"Saved basis maps to {basis_map_path}", flush=True)
+	if (0):  # save basis_map_ds or not
+		basis_map_ds = pack_simu_results(
+			maps=maps_radius_first,
+			radii=radii,
+			distances=distances,
+			counts=particle_counts,
+			radial_groups=radial_group_ids,
+			xedges=xedges,
+			yedges=yedges,
+			day_code=args.day_code,
+		)
+		basis_map_path = os.path.join(output_dir, f"basis_maps_{args.day_code}_{args.start}_{args.stop}.nc")
+		basis_map_ds.to_netcdf(basis_map_path, format="NETCDF4")
+		print(f"Saved basis maps to {basis_map_path}", flush=True)
 
 	roi_flat = np.load(paths["roi_path"])
 	print(f"ROI file: {paths['roi_path']}", flush=True)

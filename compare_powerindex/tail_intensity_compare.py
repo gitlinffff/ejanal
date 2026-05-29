@@ -60,7 +60,7 @@ def select_tail_points(image_array, extent):
 		vmax=np.nanmax(image_array),
 		extent=extent,
 	)
-	ax.set_xlim(-1000, 2200)
+	ax.set_xlim(-1000, 5000)
 	ax.set_ylim(-1000, 1000)
 	ax.set_xlabel("X Distance (km)")
 	ax.set_ylabel("Y Distance (km)")
@@ -122,13 +122,13 @@ def measure_tail_intensity(image_arrays, labels, points, extent, nx, ny, output_
 	plt.figure(figsize=(10, 2.5))
 	font_size = 12
 	styles = [
-		("k-", 1.5),
-		("r--", 1.5),
-		("b-.", 1.5),
+		({"color": "#1E104E", "linestyle": "-"}, 1.6),
+		({"color": "#FF653F", "linestyle": "--"}, 1.6),
+		({"color": "#67C090", "linestyle": "-."}, 1.4),
 	]
 
-	for (_, intensity_profile), label, (style, linewidth) in zip(profiles, labels, styles):
-		plt.plot(distance_km, intensity_profile, style, linewidth=linewidth, label=label)
+	for (_, intensity_profile), label, (style_kwargs, linewidth) in zip(profiles, labels, styles):
+		plt.plot(distance_km, intensity_profile, linewidth=linewidth, label=label, **style_kwargs)
 
 	plt.xlabel("Distance Along Tail (km)", fontsize=font_size + 2)
 	plt.ylabel(r"($\log_{10}$ Pixel Value)", fontsize=font_size)
@@ -140,14 +140,17 @@ def measure_tail_intensity(image_arrays, labels, points, extent, nx, ny, output_
 
 
 def main():
-	day_code = "day_11.86"
-	remark = "lowertail"
-	fit_root_dir = "/Users/linfel/didymos/shortterm_anal/day_11.86_fabio_BldRm_NuclOn_CstAlbd_Lst2Optm"
-	moreno_root_dir = "/Users/linfel/didymos/shortterm_anal/day_11.86_powerlaw_constrained_fit"
+	day_code = "day_64.44"
+	remark = ""
+	fit_root_dir = f"/Users/linfel/didymos/longterm_anal/{day_code}_fabio_BldRm_NuclRm_CstAlbd_Lst2Optm"
+	moreno_root_dir = f"/Users/linfel/didymos/longterm_anal/{day_code}_powerlaw_constrained_fit_NuclRm"
+	start = 380
+	stops = [480, 490, 500]
+	steps = [1,2,4,8]
 	run_names = [
-		"day_11.86_260-380_step1",
-		#"day_11.86_260-430_step1",
-		#"day_11.86_260-480_step1",
+			f"{day_code}_{start}-{stop}_step{step}"
+			for stop in stops
+			for step in steps
 	]
 
 	hst_path = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
@@ -180,7 +183,7 @@ def main():
 
 		measure_tail_intensity(
 			image_arrays=[log10_hst, log10_fit, log10_synthesized],
-			labels=["HST observation", "Model fit", "Synthesized image"],
+			labels=["HST observation", "Our model fit", "Moreno's broken power law"],
 			points=points,
 			extent=extent,
 			nx=nx,
