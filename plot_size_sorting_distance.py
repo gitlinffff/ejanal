@@ -8,6 +8,16 @@ import pandas as pd
 
 
 SPEED_DSB_MAX = 0.2504  # m/s
+OKABE_ITO_COLORS = [
+	"#0072B2",  # blue
+	"#D55E00",  # vermillion
+	"#009E73",  # bluish green
+	"#CC79A7",  # reddish purple
+	"#E69F00",  # orange
+	"#56B4E9",  # sky blue
+	"#F0E442",  # yellow
+	"#000000",  # black
+]
 
 
 def load_particle_data(filepath):
@@ -150,7 +160,7 @@ def plot_multi_epoch_radius_distance(
 	os.makedirs(output_dir, exist_ok=True)
 	plt.figure(figsize=(8, 6))
 
-	for day_code, df in day_frames.items():
+	for color_idx, (day_code, df) in enumerate(day_frames.items()):
 		plot_df = df[(df["radius_m"] > 0) & (df[metric_col] > 0)].copy()
 		if variance_col is not None:
 			plot_df = plot_df[plot_df[variance_col] >= 0].copy()
@@ -158,6 +168,7 @@ def plot_multi_epoch_radius_distance(
 			print(f"Skip plot for {day_code}: no valid filtered data.", flush=True)
 			continue
 
+		series_color = OKABE_ITO_COLORS[color_idx % len(OKABE_ITO_COLORS)]
 		x_values_km = plot_df[metric_col] / 1e3
 		if variance_col is not None:
 			# Calculate standard deviation (sigma) from variance
@@ -168,9 +179,16 @@ def plot_multi_epoch_radius_distance(
 				xerr=stddev_km,
 				fmt="o-",
 				ms=5,
+				linewidth=2.0,
+				elinewidth=1.0,
+				color=series_color,
+				ecolor=series_color,
+				markerfacecolor=series_color,
+				markeredgecolor="white",
+				markeredgewidth=0.7,
 				label=day_code,
-				alpha=0.7,
-				capsize=3,
+				alpha=0.9,
+				capsize=2.5,
 			)
 		else:
 			plt.loglog(
@@ -179,21 +197,27 @@ def plot_multi_epoch_radius_distance(
 				marker="o",
 				linestyle="-",
 				ms=5,
+				linewidth=2.0,
+				color=series_color,
+				markerfacecolor=series_color,
+				markeredgecolor="white",
+				markeredgewidth=0.7,
 				label=day_code,
 				alpha=0.9,
 			)
 
+	#plt.xlim(-20, 50)
 	plt.xscale("log")
 	plt.yscale("log")
-	plt.xlabel("Distance to DSB (km)")
+	plt.xlabel("Distance to Didymos System Barycenter (km)")
 	plt.ylabel("Particle Radius (m)")
-	#plt.title(rf"Size Sorting for Initial $v_{{DSB}} < {speed_limit}$ m/s")
+	plt.title(rf"Size Sorting for Initial $v_{{DSB}} < {speed_limit}$ m/s")
 	plt.grid(True, which="both", ls="--", linewidth=0.5, alpha=0.5)
 	if plt.gca().has_data():
 		plt.legend()
 	plt.tight_layout()
 
-	plot_path = os.path.join(output_dir, "distance_radius_multi_epoch_5.png")
+	plot_path = os.path.join(output_dir, "distance_radius_multi_epoch_7.png")
 	plt.savefig(plot_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
 	plt.close()
 	print(f"Saved plot: {plot_path}", flush=True)

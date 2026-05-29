@@ -81,7 +81,7 @@ def plot_HSTview_colorgroups(filenames, output_dir, day, axis_lims):
 
 def main_plot():
 	day_code = "day_64.44"  # set the day label
-	RUN_NUMBERS = list(range(38, 46))+list(range(48, 51)) # select datasets
+	RUN_NUMBERS = range(38, 46) # select datasets
 	
 	# .pkl snapshots data path
 	data_dir = (f"/home/linfel/linfel_data/data_high_longterm_snapshot_data/"
@@ -94,36 +94,32 @@ def main_plot():
 
 	axis_lims = [-4500e3, 4500e3, -4500e3, 4500e3]    # m
 	#axis_lims = [-28799e3, 28799e3, -28799e3, 28799e3]    # m
-	#axis_lims = [-600e3, 600e3, -600e3, 600e3]
 
 	day = float(day_code.split('_')[1])
 	plot_HSTview_colorgroups(filenames, output_dir, day, axis_lims)
 
 def multi_plots():
-	day = 5.70  # set the day label
-	RUN_RANGES = [   # select data run ranges
-        #(25, 42),  # Runs 25 through 41
-        #(22, 40),
-				(20, 36)
+	day_code = "day_1.14"  # set the day label
+	RUN_RANGES = [
+	      #(25, 42),  # Runs 25 through 41
+	      (5, 25), (5, 28), (5, 31)
 				]
 	
 	for start_num, stop_num in RUN_RANGES:
 		# data path
-		data_dir = f"/home/linfel/linfel_turbo/rebound_exp/data_high_shortterm_snapshot_data/day{day:.2f}"
+		data_dir = f"/Users/linfel/didymos/data_high_shortterm_snapshot_data/{day_code}_bldrm"
 		filenames = [os.path.join(data_dir, f"{i:03d}_snapshots.pkl") for i in range(start_num, stop_num)]
 
 		# Ensure output directory exists for saving frames
-		output_dir = (f"/home/linfel/linfel_turbo/rebound_exp/plots/"
-									f"particles_day{day}_runs{start_num}-{stop_num-1}")
+		output_dir = (f"/Users/linfel/didymos/shortterm_anal/{day_code}/"
+									f"{start_num}-{stop_num-1}_sizesorting")
 		os.makedirs(output_dir, exist_ok=True)
 
-		axis_lims = [-1400e3, 1400e3, -1400e3, 1400e3]    # m
-		#axis_lims = [-2000e3, 2000e3, -2000e3, 2000e3]    # m
-		#axis_lims = [-28799e3, 28799e3, -28799e3, 28799e3]    # m
-		#axis_lims = [-600e3, 600e3, -600e3, 600e3]
+		axis_lims = [-2000e3, 2000e3, -2000e3, 2000e3]    # m
 
+		day = float(day_code.split('_')[1])
 		plot_HSTview_colorgroups(filenames, output_dir, day, axis_lims)
 
 if __name__ == "__main__":
-	#multi_plots()
-	main_plot()
+	multi_plots()
+	#main_plot()

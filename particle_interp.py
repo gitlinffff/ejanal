@@ -24,12 +24,22 @@ def load_particle_data(filepath):
 		print(f"Error: File not found at {file_path}")
 		return None
 
+def interpolate_radius_log10(r1, r2, alpha):
+	"""
+	Interpolates radius uniformly in base-10 logarithmic space.
+	"""
+	log10_r_interp = (1 - alpha) * np.log10(r1) + alpha * np.log10(r2)
+	return 10 ** log10_r_interp
+
 def interpolate_particle_position(data1, data2, alpha):
 	"""
-	Interpolates the position and radius of particles between two datasets.
+	Interpolates particle positions between two neighboring radius datasets and
+	assigns an intermediate radius in base-10 logarithmic space.
 	
 	The interpolation is performed only for particles with IDs present in both datasets.
-	r_interp = (1-alpha) * r1 + alpha * r2
+	The particle positions are linearly interpolated, while the interpolated
+	radius is sampled uniformly in log10(radius) between the two input radii.
+	r_interp = 10 ** ((1-alpha) * log10(r1) + alpha * log10(r2))
 	P_interp = (1-alpha) * P1 + alpha * P2
 	
 	Args:
@@ -41,9 +51,11 @@ def interpolate_particle_position(data1, data2, alpha):
 			
 	Returns:
 			tuple: (
-					matched_ids: 1D array of particle IDs, 
-					p_interp_pos: 2D array of interpolated [x, y, z] coordinates,
-					r_interp: float of the interpolated radius
+					save_data: dictionary containing matched particle IDs,
+					linearly interpolated [x, y, z] coordinates, and the
+					log10-space interpolated radius,
+					r1: radius of the first dataset,
+					r2: radius of the second dataset
 			)
 	"""
 	if alpha < 0.0 or alpha > 1.0:
@@ -71,8 +83,8 @@ def interpolate_particle_position(data1, data2, alpha):
 	p1_pos = p1[idx1, 1:4]
 	p2_pos = p2[idx2, 1:4]
 
-	# Calculate interpolated radius and position (P_interp = alpha * P1 + (1 - alpha) * P2)
-	r_interp = (1-alpha) * r1 + alpha * r2
+	# Radius is interpolated in log10 space, while particle state remains linearly interpolated.
+	r_interp = interpolate_radius_log10(r1, r2, alpha)
 	p_interp_pos = (1-alpha) * p1_pos + alpha * p2_pos
 
 	# save data to dictionary
@@ -92,10 +104,10 @@ def run_batch_interp():
 	interpolation between (run_020, run_021), (run_021, run_022), (run_022, run_023), ...
 	"""
 	# input data directory
-	day_code = 'day_14.91'
+	day_code = 'day_64.44'
 	simu_data_dir = (f"/Users/linfel/didymos/"
-									 f"data_high_shortterm_snapshot_data/{day_code}_bldrm")
-	RUN_NUMBERS = list(range(1,50)) 
+									 f"data_high_longterm_snapshot_data/{day_code}")
+	RUN_NUMBERS = list(range(1, 50)) 
 
 	# output directory
 	parent_dir = os.path.dirname(simu_data_dir)
