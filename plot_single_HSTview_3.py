@@ -6,6 +6,7 @@ Plot HST view of particles in several datasets
 import numpy as np
 import os, pickle
 import matplotlib.pyplot as plt
+import colorsys
 from datetime import datetime, timedelta
 from frame_renderer import init_worker, render_single_HSTview_colorgroups
 
@@ -19,6 +20,90 @@ def color_palette(num):
 		cp = [c[:3] for c in cp[:num]]
 	return cp
 
+def color_palette_distinguish(num):
+  """
+  Generate a color palette where neighboring indices are visually distinguishable.
+
+  Returns
+  -------
+  cp : list of tuple
+      List of RGB colors, each as (r, g, b), values in [0, 1].
+  """
+
+  if num <= 0:
+    return []
+
+  # Good qualitative Matplotlib palettes
+  base = (
+    list(plt.cm.tab20.colors)
+    + list(plt.cm.tab20b.colors)
+    + list(plt.cm.tab20c.colors)
+  )
+
+  if num <= len(base):
+    # Reorder the 60 tab colors so neighbors are less similar
+    order = [
+      0, 20, 40, 1, 21, 41, 2, 22, 42, 3, 23, 43,
+      4, 24, 44, 5, 25, 45, 6, 26, 46, 7, 27, 47,
+      8, 28, 48, 9, 29, 49, 10, 30, 50, 11, 31, 51,
+      12, 32, 52, 13, 33, 53, 14, 34, 54, 15, 35, 55,
+      16, 36, 56, 17, 37, 57, 18, 38, 58, 19, 39, 59,
+    ]
+    return [base[i][:3] for i in order[:num]]
+
+  # For many colors: use golden-ratio hue jumps.
+  # This avoids neighboring colors being adjacent on the hue wheel.
+  golden_ratio = 0.618033988749895
+
+  cp = []
+  h = 0.0
+
+  for i in range(num):
+    h = (h + golden_ratio) % 1.0
+
+    # Cycle saturation/value to improve contrast beyond hue alone
+    s = [0.90, 0.65, 0.80][i % 3]
+    v = [0.95, 0.75, 0.55][(i // 3) % 3]
+
+    r, g, b = colorsys.hsv_to_rgb(h, s, v)
+    cp.append((r, g, b))
+
+  return cp
+
+def color_palette_20(num):
+  """
+  Return up to 20 visually distinguishable RGB colors.
+  """
+
+  palette = [
+    "#1f77b4",  # blue
+    "#ff7f0e",  # orange
+    "#2ca02c",  # green
+    "#d62728",  # red
+    "#9467bd",  # purple
+    "#8c564b",  # brown
+    "#e377c2",  # pink
+    "#7f7f7f",  # gray
+    "#bcbd22",  # olive
+    "#17becf",  # cyan
+
+    "#aec7e8",  # light blue
+    "#ffbb78",  # light orange
+    "#98df8a",  # light green
+    "#ff9896",  # light red
+    "#c5b0d5",  # light purple
+    "#c49c94",  # light brown
+    "#f7b6d2",  # light pink
+    "#c7c7c7",  # light gray
+    "#dbdb8d",  # light olive
+    "#9edae5",  # light cyan
+  ]
+
+  if num > len(palette):
+    raise ValueError(f"This palette supports at most {len(palette)} colors.")
+
+  return [tuple(int(c[i:i+2], 16) / 255 for i in (1, 3, 5)) for c in palette[:num]]
+
 def plot_HSTview_colorgroups(filenames, output_dir, day, axis_lims):
 	"""
 	HST view: color groups of particles in different sizes
@@ -28,7 +113,7 @@ def plot_HSTview_colorgroups(filenames, output_dir, day, axis_lims):
 	sid = 4  # starting index of dusts (0-3 are Didymos, Dimorphos, Sun, Earth)
 
 	# Use a colormap to get distinct colors
-	colors = color_palette(N_datasets)
+	colors = color_palette_20(N_datasets)
 
 	# print datetime
 	start_time = datetime.strptime("2022-09-26 23:17:04.1830", "%Y-%m-%d %H:%M:%S.%f")
@@ -99,23 +184,23 @@ def main_plot():
 	plot_HSTview_colorgroups(filenames, output_dir, day, axis_lims)
 
 def multi_plots():
-	day_code = "day_1.14"  # set the day label
+	day_code = "day_131.29"  # set the day label
 	RUN_RANGES = [
 	      #(25, 42),  # Runs 25 through 41
-	      (5, 25), (5, 28), (5, 31)
+	      (34, 51), (35, 51), (36, 51)
 				]
 	
 	for start_num, stop_num in RUN_RANGES:
 		# data path
-		data_dir = f"/Users/linfel/didymos/data_high_shortterm_snapshot_data/{day_code}_bldrm"
+		data_dir = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}"
 		filenames = [os.path.join(data_dir, f"{i:03d}_snapshots.pkl") for i in range(start_num, stop_num)]
 
 		# Ensure output directory exists for saving frames
-		output_dir = (f"/Users/linfel/didymos/shortterm_anal/{day_code}/"
+		output_dir = (f"/Users/linfel/didymos/longterm_anal/{day_code}/"
 									f"{start_num}-{stop_num-1}_sizesorting")
 		os.makedirs(output_dir, exist_ok=True)
 
-		axis_lims = [-2000e3, 2000e3, -2000e3, 2000e3]    # m
+		axis_lims = [-10000e3, 25000e3, -20000e3, 20000e3]    # m
 
 		day = float(day_code.split('_')[1])
 		plot_HSTview_colorgroups(filenames, output_dir, day, axis_lims)

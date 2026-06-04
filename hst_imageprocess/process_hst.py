@@ -5,84 +5,84 @@ import json
 from matplotlib.path import Path
 
 def select_area_and_get_indices(image_array, extent, nx, ny, mask_filepath=None):
-    """
-    1. Prompts the user to draw a polygon on the displayed image (if mask not loaded).
-    2. Calculates and returns a 1D boolean mask for pixels inside the polygon.
-    3. Optionally saves/loads the boolean mask to/from a .npy file.
+	"""
+	1. Prompts the user to draw a polygon on the displayed image (if mask not loaded).
+	2. Calculates and returns a 1D boolean mask for pixels inside the polygon.
+	3. Optionally saves/loads the boolean mask to/from a .npy file.
 
-    Args:
-        image_array (np.ndarray): The 2D image data array (e.g., log10_hst).
-        extent (list): [xmin, xmax, ymin, ymax] in km.
-        nx (int): Number of columns (x-dimension size) in the array.
-        ny (int): Number of rows (y-dimension size) in the array.
-        mask_filepath (str, optional): Path to save/load the 1D boolean mask.
+	Args:
+			image_array (np.ndarray): The 2D image data array (e.g., log10_hst).
+			extent (list): [xmin, xmax, ymin, ymax] in km.
+			nx (int): Number of columns (x-dimension size) in the array.
+			ny (int): Number of rows (y-dimension size) in the array.
+			mask_filepath (str, optional): Path to save/load the 1D boolean mask.
 
-    Returns:
-        np.ndarray: A 1D boolean mask (size nx*ny) where True indicates the pixel is inside the polygon.
-        list: The list of (x_km, y_km) vertices used to create the mask (for plotting).
-    """
-    
-    # --- Load Mask from File ---
-    if mask_filepath and os.path.exists(mask_filepath):
-        try:
-            # Load the 1D boolean mask
-            polygon_mask_1d = np.load(mask_filepath)
-            print(f"Loaded 1D boolean mask from {mask_filepath}")
-            # We don't have the vertices, so we return an empty list for plotting
-            return polygon_mask_1d, [] 
-        except Exception as e:
-            print(f"Error loading mask file: {e}. Proceeding with interactive selection.")
+	Returns:
+			np.ndarray: A 1D boolean mask (size nx*ny) where True indicates the pixel is inside the polygon.
+			list: The list of (x_km, y_km) vertices used to create the mask (for plotting).
+	"""
+	
+	# --- Load Mask from File ---
+	if mask_filepath and os.path.exists(mask_filepath):
+		try:
+			# Load the 1D boolean mask
+			polygon_mask_1d = np.load(mask_filepath)
+			print(f"Loaded 1D boolean mask from {mask_filepath}")
+			# We don't have the vertices, so we return an empty list for plotting
+			return polygon_mask_1d, [] 
+		except Exception as e:
+			print(f"Error loading mask file: {e}. Proceeding with interactive selection.")
 
-    # --- Interactive Drawing (If mask not loaded) ---
-    # (The plotting and ginput logic remains the same as before to get vertices_km)
-    
-    # ... [Interactive drawing logic to get vertices_km, requires figure setup] ...
-    # Placeholder for brevity, assume vertices_km is obtained interactively
-    
-    # --- Start Interactive Drawing ---
-    fig, ax = plt.subplots(figsize=(12, 12))
-    ax.imshow(image_array, origin='lower', cmap='cividis', vmin=-8, vmax=-2, extent=extent)
-    ax.set_xlim(-1000, 2250); ax.set_ylim(-1000, 1300)
-    ax.set_title('Click to define polygon vertices. Press Enter when finished.')
-    plt.show(block=False) 
-    
-    print("Click to define vertices. Press Enter (or double-click) to complete the polygon.")
-    try:
-        vertices_km = plt.ginput(n=-1, timeout=180, mouse_add=1, mouse_pop=3, mouse_stop=2)
-        plt.close(fig)
-    except RuntimeError:
-        print("Selection timed out or window closed.")
-        plt.close(fig)
-        return np.array([]), []
+	# --- Interactive Drawing (If mask not loaded) ---
+	# (The plotting and ginput logic remains the same as before to get vertices_km)
+	
+	# ... [Interactive drawing logic to get vertices_km, requires figure setup] ...
+	# Placeholder for brevity, assume vertices_km is obtained interactively
+	
+	# --- Start Interactive Drawing ---
+	fig, ax = plt.subplots(figsize=(12, 12))
+	ax.imshow(image_array, origin='lower', cmap='cividis', vmin=-8, vmax=-2, extent=extent)
+	ax.set_xlim(-5000, ); ax.set_ylim(-4000, 3000)
+	ax.set_title('Click to define polygon vertices. Press Enter when finished.')
+	plt.show(block=False) 
+	
+	print("Click to define vertices. Press Enter (or double-click) to complete the polygon.")
+	try:
+		vertices_km = plt.ginput(n=-1, timeout=180, mouse_add=1, mouse_pop=3, mouse_stop=2)
+		plt.close(fig)
+	except RuntimeError:
+		print("Selection timed out or window closed.")
+		plt.close(fig)
+		return np.array([]), []
 
-    if len(vertices_km) < 3:
-        print("Requires at least 3 points to form a polygon.")
-        return np.array([]), []
-    # --- End Interactive Drawing ---
+	if len(vertices_km) < 3:
+		print("Requires at least 3 points to form a polygon.")
+		return np.array([]), []
+	# --- End Interactive Drawing ---
 
-    x_min, x_max, y_min, y_max = extent
-    
-    # --- 2. Convert km vertices to pixel indices ---
-    x_range, y_range = x_max - x_min, y_max - y_min
-    vertices_pix = []
-    for x_km, y_km in vertices_km:
-        x_pix = (x_km - x_min) * (nx / x_range)
-        y_pix = (y_km - y_min) * (ny / y_range)
-        vertices_pix.append((x_pix, y_pix))
+	x_min, x_max, y_min, y_max = extent
+	
+	# --- 2. Convert km vertices to pixel indices ---
+	x_range, y_range = x_max - x_min, y_max - y_min
+	vertices_pix = []
+	for x_km, y_km in vertices_km:
+		x_pix = (x_km - x_min) * (nx / x_range)
+		y_pix = (y_km - y_min) * (ny / y_range)
+		vertices_pix.append((x_pix, y_pix))
 
-    # --- 3. Identify Pixels Inside the Polygon and Flatten ---
-    y_indices, x_indices = np.mgrid[0:ny, 0:nx]
-    all_pixels = np.vstack((x_indices.ravel(), y_indices.ravel())).T # (N*M, 2) array of (col, row)
-    
-    polygon_path = Path(vertices_pix)
-    polygon_mask_1d = polygon_path.contains_points(all_pixels) # This is the 1D boolean mask
+	# --- 3. Identify Pixels Inside the Polygon and Flatten ---
+	y_indices, x_indices = np.mgrid[0:ny, 0:nx]
+	all_pixels = np.vstack((x_indices.ravel(), y_indices.ravel())).T # (N*M, 2) array of (col, row)
+	
+	polygon_path = Path(vertices_pix)
+	polygon_mask_1d = polygon_path.contains_points(all_pixels) # This is the 1D boolean mask
 
-    # --- 4. Save the Mask ---
-    if mask_filepath:
-        np.save(mask_filepath, polygon_mask_1d)
-        print(f"1D boolean mask saved to {mask_filepath}")
+	# --- 4. Save the Mask ---
+	if mask_filepath:
+		np.save(mask_filepath, polygon_mask_1d)
+		print(f"1D boolean mask saved to {mask_filepath}")
 
-    return polygon_mask_1d, vertices_km
+	return polygon_mask_1d, vertices_km
 
 
 def plot_hst_image_with_selection(log10_hst, extent, selected_vertices,  output_dir, day_code):

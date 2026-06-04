@@ -217,7 +217,7 @@ def plot_multi_epoch_radius_distance(
 		plt.legend()
 	plt.tight_layout()
 
-	plot_path = os.path.join(output_dir, "distance_radius_multi_epoch_7.png")
+	plot_path = os.path.join(output_dir, "distance_radius_multi_epoch_8.png")
 	plt.savefig(plot_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
 	plt.close()
 	print(f"Saved plot: {plot_path}", flush=True)
@@ -296,7 +296,7 @@ if __name__ == "__main__":
 	main()
 """
 	python plot_size_sorting_distance.py \
-	--day-codes day_5.70 day_11.86 day_14.91 \
+	--day-codes day_1.14 day_5.70 day_11.86 day_14.91 day_64.44 day_78.65 \
 	--data-root /Users/linfel/didymos/data_high_shortterm_snapshot_data \
 	--dir-suffix _bldrm \
 	--t0-file /Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl \
