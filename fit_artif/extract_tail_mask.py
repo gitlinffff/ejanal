@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import tempfile
 
@@ -6,65 +7,26 @@ os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "matpl
 
 import matplotlib.pyplot as plt
 import numpy as np
-from astropy.io import fits
 from scipy.ndimage import binary_dilation, gaussian_filter, label, map_coordinates
 
-from coordinates import day_hstfile_mapping
-from tail_intensity_compare import load_and_preprocess_fits
-
-
-"""
-Batch usage example:
-
-  python repos/ejanal/hst_imageprocess/extract_tail_mask.py \
-    --day-codes day_64.44 day_78.65 \
-    --hst-root /path/to/hst_raw_JianyangLi \
-    --output-dir workspace/tail_mask_outputs
-
-Direct-file usage example:
-
-  python repos/ejanal/hst_imageprocess/extract_tail_mask.py \
-    --day-codes day_64.44 \
-    --fits-files workspace/stack_31_long.fits \
-    --output-dir workspace/tail_mask_outputs \
-		--search-length-km 6000.0
-	python extract_tail_mask.py \
-			--day-codes day_64.44  \
-			--hst-root /Users/linfel/didymos/hst_raw_JianyangLi \
-			--output-dir /Users/linfel/didymos/scix-ej/workspace/tail_mask_outputs \
-			--search-width-km 150
-			--mask-threshold-offset 0.15 \
-			--contrast-threshold 0.20 \
-			--mask-width-km 140 \
-			--seed-radius-km 40.0
-"""
+from draw_polygon_mask import (
+	DEFAULT_DATASET,
+	DEFAULT_DAY_CODE,
+	DEFAULT_H5_FILE,
+	DEFAULT_OUTPUT_ROOT,
+	build_output_dir,
+	load_h5_image,
+)
 
 
 def parse_args():
 	parser = argparse.ArgumentParser(
-		description="Extract 1D comet tail masks from one or more HST FITS files."
+		description="Extract comet tail masks from one or more synthetic HDF5 images."
 	)
-	parser.add_argument(
-		"--day-codes",
-		nargs="+",
-		required=True,
-		help="One or more day codes defined in coordinates.py.",
-	)
-	parser.add_argument(
-		"--fits-files",
-		nargs="*",
-		help="Optional explicit FITS file paths. Must be omitted, length 1, or match --day-codes.",
-	)
-	parser.add_argument(
-		"--hst-root",
-		default=None,
-		help="Root directory prepended to day_hstfile_mapping when --fits-files is omitted.",
-	)
-	parser.add_argument(
-		"--output-dir",
-		required=True,
-		help="Directory for .npy masks and diagnostic plots.",
-	)
+	parser.add_argument("--day-codes", nargs="+", default=[DEFAULT_DAY_CODE])
+	parser.add_argument("--h5-files", nargs="+", default=[DEFAULT_H5_FILE])
+	parser.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT)
+	parser.add_argument("--dataset", default=DEFAULT_DATASET)
 	parser.add_argument("--smooth-sigma", type=float, default=1.5)
 	parser.add_argument("--search-length-km", type=float, default=5000.0)
 	parser.add_argument("--search-width-km", type=float, default=120.0)
@@ -79,37 +41,19 @@ def parse_args():
 	return parser.parse_args()
 
 
-def resolve_jobs(day_codes, fits_files, hst_root):
-	if fits_files:
-		if len(fits_files) not in (1, len(day_codes)):
-			raise ValueError("--fits-files must have length 1 or match --day-codes.")
-		if len(fits_files) == 1 and len(day_codes) > 1:
-			raise ValueError("A single --fits-files entry can only be used with one day code.")
-		return list(zip(day_codes, fits_files))
-
-	if not hst_root:
-		raise ValueError("--hst-root is required when --fits-files is omitted.")
-
-	jobs = []
-	for day_code in day_codes:
-		if day_code not in day_hstfile_mapping:
-			raise KeyError(f"Unknown day_code: {day_code}")
-		jobs.append((day_code, os.path.join(hst_root, day_hstfile_mapping[day_code])))
-	return jobs
+def resolve_jobs(day_codes, h5_files):
+	if len(h5_files) not in (1, len(day_codes)):
+		raise ValueError("--h5-files must have length 1 or match --day-codes.")
+	if len(h5_files) == 1 and len(day_codes) > 1:
+		h5_files = h5_files * len(day_codes)
+	return list(zip(day_codes, h5_files))
 
 
-def load_hst_arrays(filepath, day_code):
-	log10_hst, extent, pixel_km, nx, ny = load_and_preprocess_fits(filepath, day_code)
-	if log10_hst is None:
-		raise FileNotFoundError(filepath)
-
-	with fits.open(filepath) as hdul:
-		raw_hst = np.asarray(hdul[0].data, dtype=float)
-
-	raw_hst[raw_hst < 0] = 0
-	raw_hst[~np.isfinite(raw_hst)] = 0
-	valid = raw_hst > 0
-	return log10_hst, valid, extent, pixel_km, nx, ny
+def load_h5_arrays(filepath, day_code, dataset_name):
+	raw_h5, log10_h5, extent, pixel_km = load_h5_image(filepath, day_code, dataset_name)
+	valid = raw_h5 > 0
+	ny, nx = log10_h5.shape
+	return log10_h5, valid, extent, pixel_km, nx, ny
 
 
 def estimate_tail_angle(smoothed_log, nucleus_rc, search_length_px, search_width_px, radial_start_px, angle_samples):
@@ -133,11 +77,11 @@ def estimate_tail_angle(smoothed_log, nucleus_rc, search_length_px, search_width
 	return best_angle
 
 
-def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, search_width_km,
+def build_tail_mask(log10_h5, valid, pixel_km, smooth_sigma, search_length_km, search_width_km,
 					mask_width_km, radial_start_km, angle_samples, bin_size_km,
 					contrast_threshold, mask_threshold_offset, seed_radius_km,
 					dilation_iterations):
-	smoothed = gaussian_filter(log10_hst, smooth_sigma)
+	smoothed = gaussian_filter(log10_h5, smooth_sigma)
 	nucleus_rc = np.unravel_index(np.nanargmax(smoothed), smoothed.shape)
 	search_length_px = max(10.0, search_length_km / pixel_km)
 	search_width_px = max(2.0, search_width_km / pixel_km)
@@ -149,7 +93,7 @@ def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, 
 	)
 
 	cy, cx = nucleus_rc
-	y_idx, x_idx = np.indices(log10_hst.shape)
+	y_idx, x_idx = np.indices(log10_h5.shape)
 	dx = x_idx - cx
 	dy = y_idx - cy
 	along = dx * np.cos(angle) + dy * np.sin(angle)
@@ -212,51 +156,51 @@ def apply_mask(image_2d, mask_1d):
 	return masked
 
 
-def plot_tail_overlay(log10_hst, mask_2d, extent, output_path, day_code, metadata):
-	ny, nx = log10_hst.shape
+def plot_tail_overlay(log10_h5, mask_2d, extent, output_path, title, metadata):
+	ny, nx = log10_h5.shape
 	x_edges = np.linspace(extent[0], extent[1], nx + 1)
 	y_edges = np.linspace(extent[2], extent[3], ny + 1)
 	X, Y = np.meshgrid(x_edges, y_edges)
 
 	plt.figure(figsize=(8, 8))
 	ax = plt.gca()
-	pc = ax.pcolormesh(X, Y, log10_hst, cmap="cividis", shading="auto", vmin=-8, vmax=np.nanmax(log10_hst))
+	pc = ax.pcolormesh(X, Y, log10_h5, cmap="cividis", shading="auto", vmin=-8, vmax=np.nanmax(log10_h5))
 	ax.contour(X[:-1, :-1], Y[:-1, :-1], mask_2d.astype(float), levels=[0.5], colors="red", linewidths=0.8)
 	plt.colorbar(pc, orientation="horizontal", pad=0.1, shrink=0.8, aspect=30, label=r"$\log_{10}$(Pixel Value)")
 	ax.set_aspect("equal", adjustable="box")
 	ax.set_xlabel("X Distance (km)")
 	ax.set_ylabel("Y Distance (km)")
-	ax.set_title(f"{day_code}: detected tail ({metadata['angle_deg']:.1f} deg)")
+	ax.set_title(f"{title} ({metadata['angle_deg']:.1f} deg)")
 	plt.tight_layout()
 	plt.savefig(output_path, dpi=400, bbox_inches="tight")
 	plt.close()
 
 
-def plot_masked_tail(log10_hst, mask_2d, extent, output_path, day_code):
-	masked = apply_mask(log10_hst, mask_2d.ravel())
-	ny, nx = log10_hst.shape
+def plot_masked_tail(log10_h5, mask_2d, extent, output_path, title):
+	masked = apply_mask(log10_h5, mask_2d.ravel())
+	ny, nx = log10_h5.shape
 	x_edges = np.linspace(extent[0], extent[1], nx + 1)
 	y_edges = np.linspace(extent[2], extent[3], ny + 1)
 	X, Y = np.meshgrid(x_edges, y_edges)
 
 	plt.figure(figsize=(8, 8))
 	ax = plt.gca()
-	pc = ax.pcolormesh(X, Y, masked, cmap="cividis", shading="auto", vmin=-8, vmax=np.nanmax(log10_hst))
+	pc = ax.pcolormesh(X, Y, masked, cmap="cividis", shading="auto", vmin=-8, vmax=np.nanmax(log10_h5))
 	plt.colorbar(pc, orientation="horizontal", pad=0.1, shrink=0.8, aspect=30, label=r"$\log_{10}$(Pixel Value)")
 	ax.set_aspect("equal", adjustable="box")
 	ax.set_xlabel("X Distance (km)")
 	ax.set_ylabel("Y Distance (km)")
 	ax.set_facecolor("black")
-	ax.set_title(f"{day_code}: tail-only mask")
+	ax.set_title(title)
 	plt.tight_layout()
 	plt.savefig(output_path, dpi=300, bbox_inches="tight")
 	plt.close()
 
 
-def process_one(day_code, fits_path, output_dir, args):
-	log10_hst, valid, extent, pixel_km, nx, ny = load_hst_arrays(fits_path, day_code)
+def process_one(day_code, h5_path, output_root, args):
+	log10_h5, valid, extent, pixel_km, nx, ny = load_h5_arrays(h5_path, day_code, args.dataset)
 	mask_1d, mask_2d, seed_2d, metadata = build_tail_mask(
-		log10_hst=log10_hst,
+		log10_h5=log10_h5,
 		valid=valid,
 		pixel_km=pixel_km,
 		smooth_sigma=args.smooth_sigma,
@@ -274,18 +218,31 @@ def process_one(day_code, fits_path, output_dir, args):
 	mask_no_nucleus_2d = mask_2d & ~seed_2d
 	mask_no_nucleus_1d = mask_no_nucleus_2d.ravel()
 
-	mask_path = os.path.join(output_dir, f"{day_code}_tail_mask.npy")
-	mask_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_mask_NuclRm.npy")
-	overlay_path = os.path.join(output_dir, f"{day_code}_tail_overlay.png")
-	masked_path = os.path.join(output_dir, f"{day_code}_tail_masked.png")
-	overlay_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_overlay_NuclRm.png")
-	masked_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_masked_NuclRm.png")
+	output_dir = build_output_dir(output_root, day_code, "auto_mask")
+	mask_path = os.path.join(output_dir, "tail_mask.npy")
+	mask_no_nucleus_path = os.path.join(output_dir, "tail_mask_no_nucleus.npy")
+	overlay_path = os.path.join(output_dir, "tail_overlay.png")
+	masked_path = os.path.join(output_dir, "tail_masked.png")
+	overlay_no_nucleus_path = os.path.join(output_dir, "tail_overlay_no_nucleus.png")
+	masked_no_nucleus_path = os.path.join(output_dir, "tail_masked_no_nucleus.png")
+	metadata_path = os.path.join(output_dir, "tail_mask_metadata.json")
+
 	np.save(mask_path, mask_1d)
 	np.save(mask_no_nucleus_path, mask_no_nucleus_1d)
-	plot_tail_overlay(log10_hst, mask_2d, extent, overlay_path, day_code, metadata)
-	plot_masked_tail(log10_hst, mask_2d, extent, masked_path, day_code)
-	plot_tail_overlay(log10_hst, mask_no_nucleus_2d, extent, overlay_no_nucleus_path, f"{day_code} no nucleus", metadata)
-	plot_masked_tail(log10_hst, mask_no_nucleus_2d, extent, masked_no_nucleus_path, f"{day_code} no nucleus")
+	with open(metadata_path, "w", encoding="utf-8") as handle:
+		json.dump({"day_code": day_code, "h5_file": h5_path, "shape": [ny, nx], **metadata}, handle, indent=2)
+
+	plot_tail_overlay(log10_h5, mask_2d, extent, overlay_path, f"{day_code}: detected tail", metadata)
+	plot_masked_tail(log10_h5, mask_2d, extent, masked_path, f"{day_code}: tail-only mask")
+	plot_tail_overlay(
+		log10_h5,
+		mask_no_nucleus_2d,
+		extent,
+		overlay_no_nucleus_path,
+		f"{day_code}: detected tail without nucleus",
+		metadata,
+	)
+	plot_masked_tail(log10_h5, mask_no_nucleus_2d, extent, masked_no_nucleus_path, f"{day_code}: tail-only mask without nucleus")
 
 	print(
 		f"{day_code}: mask={mask_path} selected={int(mask_1d.sum())} "
@@ -293,30 +250,17 @@ def process_one(day_code, fits_path, output_dir, args):
 		f"pixels={mask_1d.size} angle_deg={metadata['angle_deg']:.2f} "
 		f"tail_length_km={metadata['tail_length_km']:.1f}"
 	)
-	return {
-		"day_code": day_code,
-		"fits_path": fits_path,
-		"mask_path": mask_path,
-		"mask_no_nucleus_path": mask_no_nucleus_path,
-		"overlay_path": overlay_path,
-		"masked_path": masked_path,
-		"overlay_no_nucleus_path": overlay_no_nucleus_path,
-		"masked_no_nucleus_path": masked_no_nucleus_path,
-		"shape": (ny, nx),
-	}
 
 
 def main():
 	args = parse_args()
-	os.makedirs(args.output_dir, exist_ok=True)
-	jobs = resolve_jobs(args.day_codes, args.fits_files, args.hst_root)
 	failures = []
-	for day_code, fits_path in jobs:
+	for day_code, h5_path in resolve_jobs(args.day_codes, args.h5_files):
 		try:
-			process_one(day_code, fits_path, args.output_dir, args)
+			process_one(day_code, h5_path, args.output_root, args)
 		except Exception as exc:
-			failures.append((day_code, fits_path, str(exc)))
-			print(f"{day_code}: failed for {fits_path}: {exc}")
+			failures.append((day_code, h5_path, str(exc)))
+			print(f"{day_code}: failed for {h5_path}: {exc}")
 
 	if failures:
 		raise SystemExit(1)

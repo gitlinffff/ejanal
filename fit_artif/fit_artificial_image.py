@@ -40,7 +40,7 @@ def load_array_from_h5(file_path, data_name):
 	return loaded_data
 # ==================================================================
 
-def load_h5_process(file_path, data_name, output_dir):
+def load_h5_process(file_path, day_code, data_name, output_dir):
 	with h5py.File(file_path, 'r') as f:
 		# Access the dataset by its name
 		dset = f[data_name]
@@ -269,7 +269,7 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 
 	# least square fitting
 	result = least_squares(
-		residuals_linearSpace,
+		residuals_logSpace,
 		initial_weights,
 		bounds=(lower_bounds, upper_bounds),
 		args=(fit_input_X_filtered, fit_input_Y_filtered),
@@ -431,16 +431,16 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 
 	DAY0_FILE = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	
-	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/day_64.44_tail_mask_NuclRm.npy"
+	ROI_FILE = f"/Users/linfel/didymos/test_tail_extraction/{day_code}/auto_mask/tail_mask_no_nucleus.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_fabio_BldRm_NuclRm_TailDect_LinearFit/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/test_tail_extraction/{day_code}/fitting_automask/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 	print(f"\n{'='*42}\nRunning {day_code}{' '*5}{start}--{stop}{' '*5}step={step}\n{'='*42}")
 
 	# process HST image (fake HST image)
-	hst_data, log10_hst, x_km, y_km, pixel_km = load_h5_process(HST_FILE, 'intensity', OUTPUT_DIR)
+	hst_data, log10_hst, x_km, y_km, pixel_km = load_h5_process(HST_FILE, day_code, 'intensity', OUTPUT_DIR)
 
 	# get particle radial groups from day_0 data
 	rgs = map_radial_particle_groups(DAY0_FILE)

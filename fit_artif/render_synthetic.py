@@ -1,8 +1,21 @@
 import os
 import numpy as np
 import matplotlib.pyplot as plt
-from hst_fitting import load_array_from_h5
 from coordinates import position_dict
+
+def load_array_from_h5(file_path, data_name):
+  start_time = time.time()
+  # 'r' means open the file for reading
+  with h5py.File(file_path, 'r') as f:
+    # Access the dataset by its name
+    dset = f[data_name]
+
+    # Read the entire dataset into a NumPy array in memory
+    loaded_data = dset[:]
+
+  end_time = time.time()
+  print(f"Load h5 successful in {end_time - start_time:.4f} seconds.", flush=True)
+  return loaded_data
 
 def get_hubble_pixel_km(day_code):
 	"""
