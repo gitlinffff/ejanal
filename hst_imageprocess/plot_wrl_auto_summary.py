@@ -279,12 +279,12 @@ def process_base_dir(base_dir):
 	if not rows:
 		return None
 
-	summary_path = os.path.join(base_dir, "w_r_fit_summary_1.csv")
+	summary_path = os.path.join(base_dir, "w_r_fit_summary.csv")
 	pd.DataFrame(rows).to_csv(summary_path, index=False)
 	print(f"Summary saved as {summary_path}")
 	return summary_path
 
 
 if __name__ == "__main__":
-	base_dir="/Users/linfel/didymos/longterm_anal/day_64.44_fabio_BldRm_NuclRm_CstAlbd_Lst2Optm"
+	base_dir="/Users/linfel/didymos/test_tail_extraction/day_64.44/fitting_automask"
 	process_base_dir(base_dir)

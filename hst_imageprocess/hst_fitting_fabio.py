@@ -189,7 +189,7 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
 	
 	return sim_stack, np.array(rlist), np.array(d_away), np.array(Np_list), np.array(blist)
 
-def residuals(weights, I_models, I_obs):
+def residuals_logSpace(weights, I_models, I_obs):
 	I_fit = I_models @ weights
 	epsilon = 1e-20
 	return np.log10(I_obs + epsilon) - np.log10(I_fit + epsilon)
@@ -241,7 +241,7 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 
 	# least square fitting
 	result = least_squares(
-		residuals,
+		residuals_logSpace,
 		initial_weights,
 		bounds=(lower_bounds, upper_bounds),
 		args=(fit_input_X_filtered, fit_input_Y_filtered),
@@ -263,7 +263,6 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 	dof = m - n
 
 	# 3. Calculate the estimated variance of the residuals (sigma_r^2)
-	# The residuals 'r' are in log10 space, so this is the variance of the log_diff.
 	r_variance = np.sum(r**2) / dof
 
 	# 4. Calculate the approximated Covariance Matrix (C)
@@ -391,34 +390,6 @@ def plot_w_r(radius, weights, errors, output_dir, segments=[slice(None)]):
 	plt.savefig(os.path.join(output_dir, "w_r.png"), dpi=150, bbox_inches='tight', pad_inches=0.1)
 	plt.close()
 
-def plot_x_r(radius, distance, output_dir):
-	"""
-	Plot the relationship between the distance the cloud of particles travel and radius.
-	Fit the power law relation.
-	"""
-	# calculate the power using a linear regression (A@x=b)
-	# assume a power model between weights and radius
-	A = np.vstack([np.log10(radius), np.ones(len(radius))]).T
-	b = np.log10(distance)
-	x = np.linalg.lstsq(A, b, rcond=None)[0] # slope and intercept
-
-	plt.figure(figsize=(8, 6))
-	# plot the weights
-	plt.loglog(radius, distance, 'bo')
-	
-	# Plot the linear fit line
-	fit_line = 10**x[1] * radius**x[0]
-	plt.loglog(radius, fit_line, 'r--', label=f'Power Law Fit (slope={x[0]:.2f} intercept={x[1]:.2f})')
-
-	# Add axis labels that reflect the content
-	plt.xlabel('Particle Radius (m)')
-	plt.ylabel('Distance from Didymos System Barycenter (m)')
-	plt.title('Distance traveled vs. Radius')
-	plt.legend()
-	plt.grid(True, which="both", ls="--", linewidth=0.5)
-	plt.savefig(os.path.join(output_dir, "distance_r_1.png"), dpi=150, bbox_inches='tight', pad_inches=0.1)
-	plt.close()
-
 # ==================== h5 save and load file ========================
 def save_array_to_h5(file_path, data_name, data):
 	start_time = time.time()
@@ -458,9 +429,9 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 
 	DAY0_FILE = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	
-	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/clip_hst_NuclRm_1dmask.npy"
+	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/day_64.44_tail_mask_NuclRm.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_fabio_BldRm_NuclRm_CstAlbd_Lst2Optm/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_fabio_BldRm_NuclRm_TailDect_LinearFit/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -475,11 +446,6 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	# calculate intensity from simulation results
 	sim_stack, radius, distance_away, Np , rgi= process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km, rgs)
 	
-	# plot distance-away with radius
-	#plot_x_r(radius[:-6], distance_away[:-6], OUTPUT_DIR)
-	#plot_x_r(radius, distance_away, OUTPUT_DIR)
-	#return
-
 	# load the 1D flat ROI (Region of Interest)
 	roi_flat = np.load(ROI_FILE)
 	print(f"ROI file: {ROI_FILE}", flush=True)
@@ -607,8 +573,8 @@ def batch_run1():
 	simple_run("day_11.86", start=260, stop=480, step=1, remark="step1")
 
 def batch_run2():
-	day_code = "day_131.29"
-	start = 345
+	day_code = "day_64.44"
+	start = 370
 	stops = [480, 490, 500]
 	steps = [8, 4, 2, 1]
 
@@ -618,7 +584,6 @@ def batch_run2():
 
 if __name__ == "__main__":
 	batch_run2()
-	#test_radial()
 	#fit_different_regions()
 	#w_r_from_txt()
 	#constrain_mass()

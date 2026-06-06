@@ -32,9 +32,11 @@ Direct-file usage example:
 			--day-codes day_64.44  \
 			--hst-root /Users/linfel/didymos/hst_raw_JianyangLi \
 			--output-dir /Users/linfel/didymos/scix-ej/workspace/tail_mask_outputs \
+			--search-width-km 150
 			--mask-threshold-offset 0.15 \
 			--contrast-threshold 0.20 \
-			--mask-width-km 140
+			--mask-width-km 140 \
+			--seed-radius-km 40.0
 """
 
 
@@ -198,8 +200,9 @@ def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, 
 		"angle_deg": float(np.degrees(angle)),
 		"tail_length_km": float(tail_length_px * pixel_km),
 		"mask_width_km": float(mask_width_px * pixel_km),
+		"seed_radius_km": float(seed_radius_px * pixel_km),
 	}
-	return tail_mask_2d.ravel(), tail_mask_2d, metadata
+	return tail_mask_2d.ravel(), tail_mask_2d, seed, metadata
 
 
 def apply_mask(image_2d, mask_1d):
@@ -218,14 +221,14 @@ def plot_tail_overlay(log10_hst, mask_2d, extent, output_path, day_code, metadat
 	plt.figure(figsize=(8, 8))
 	ax = plt.gca()
 	pc = ax.pcolormesh(X, Y, log10_hst, cmap="cividis", shading="auto", vmin=-8, vmax=np.nanmax(log10_hst))
-	ax.contour(X[:-1, :-1], Y[:-1, :-1], mask_2d.astype(float), levels=[0.5], colors="red", linewidths=1.2)
+	ax.contour(X[:-1, :-1], Y[:-1, :-1], mask_2d.astype(float), levels=[0.5], colors="red", linewidths=0.8)
 	plt.colorbar(pc, orientation="horizontal", pad=0.1, shrink=0.8, aspect=30, label=r"$\log_{10}$(Pixel Value)")
 	ax.set_aspect("equal", adjustable="box")
 	ax.set_xlabel("X Distance (km)")
 	ax.set_ylabel("Y Distance (km)")
 	ax.set_title(f"{day_code}: detected tail ({metadata['angle_deg']:.1f} deg)")
 	plt.tight_layout()
-	plt.savefig(output_path, dpi=300, bbox_inches="tight")
+	plt.savefig(output_path, dpi=400, bbox_inches="tight")
 	plt.close()
 
 
@@ -252,7 +255,7 @@ def plot_masked_tail(log10_hst, mask_2d, extent, output_path, day_code):
 
 def process_one(day_code, fits_path, output_dir, args):
 	log10_hst, valid, extent, pixel_km, nx, ny = load_hst_arrays(fits_path, day_code)
-	mask_1d, mask_2d, metadata = build_tail_mask(
+	mask_1d, mask_2d, seed_2d, metadata = build_tail_mask(
 		log10_hst=log10_hst,
 		valid=valid,
 		pixel_km=pixel_km,
@@ -268,24 +271,37 @@ def process_one(day_code, fits_path, output_dir, args):
 		seed_radius_km=args.seed_radius_km,
 		dilation_iterations=args.dilation_iterations,
 	)
+	mask_no_nucleus_2d = mask_2d & ~seed_2d
+	mask_no_nucleus_1d = mask_no_nucleus_2d.ravel()
 
 	mask_path = os.path.join(output_dir, f"{day_code}_tail_mask.npy")
+	mask_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_mask_NuclRm.npy")
 	overlay_path = os.path.join(output_dir, f"{day_code}_tail_overlay.png")
 	masked_path = os.path.join(output_dir, f"{day_code}_tail_masked.png")
+	overlay_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_overlay_NuclRm.png")
+	masked_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_masked_NuclRm.png")
 	np.save(mask_path, mask_1d)
+	np.save(mask_no_nucleus_path, mask_no_nucleus_1d)
 	plot_tail_overlay(log10_hst, mask_2d, extent, overlay_path, day_code, metadata)
 	plot_masked_tail(log10_hst, mask_2d, extent, masked_path, day_code)
+	plot_tail_overlay(log10_hst, mask_no_nucleus_2d, extent, overlay_no_nucleus_path, f"{day_code} no nucleus", metadata)
+	plot_masked_tail(log10_hst, mask_no_nucleus_2d, extent, masked_no_nucleus_path, f"{day_code} no nucleus")
 
 	print(
-		f"{day_code}: mask={mask_path} pixels={mask_1d.size} selected={int(mask_1d.sum())} "
-		f"angle_deg={metadata['angle_deg']:.2f} tail_length_km={metadata['tail_length_km']:.1f}"
+		f"{day_code}: mask={mask_path} selected={int(mask_1d.sum())} "
+		f"mask_no_nucleus={mask_no_nucleus_path} selected_no_nucleus={int(mask_no_nucleus_1d.sum())} "
+		f"pixels={mask_1d.size} angle_deg={metadata['angle_deg']:.2f} "
+		f"tail_length_km={metadata['tail_length_km']:.1f}"
 	)
 	return {
 		"day_code": day_code,
 		"fits_path": fits_path,
 		"mask_path": mask_path,
+		"mask_no_nucleus_path": mask_no_nucleus_path,
 		"overlay_path": overlay_path,
 		"masked_path": masked_path,
+		"overlay_no_nucleus_path": overlay_no_nucleus_path,
+		"masked_no_nucleus_path": masked_no_nucleus_path,
 		"shape": (ny, nx),
 	}
 
