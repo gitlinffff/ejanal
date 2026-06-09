@@ -301,17 +301,10 @@ def fit_weight(simu, obsr, roi_flat):
 
 	if n_free > 0 and dof > 0:
 		J_free = J[:, free_mask]
-
-		chi2 = np.sum(r**2)
-		reduced_chi2 = chi2 / dof
-
-		# Conservative scaling. If sigma_log is perfect, reduced_chi2 should be near 1.
-		scale = max(reduced_chi2, 1.0)
-
-		C_free = scale * np.linalg.pinv(J_free.T @ J_free)
+		r_variance = np.sum(r**2) / dof
+		C_free = r_variance * np.linalg.pinv(J_free.T @ J_free)
 		weight_errors[free_mask] = np.sqrt(np.diag(C_free))
-
-		print(f"weighted log chi2={chi2:.4e}, dof={dof}, reduced_chi2={reduced_chi2:.4e}", flush=True)
+		print(f"dof={dof}, r_variance={r_variance:.4e}", flush=True)
 	else:
 		print("Warning: Cannot estimate covariance; no free weights or non-positive dof.", flush=True)
 
@@ -496,7 +489,7 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	
 	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/day_64.44_tail_mask_NuclRm.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_NuclRm_AutoMask_LogFit_Ifloor2/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_NuclRm_AutoMask_LogFit_Ifloor_variance_debug/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
