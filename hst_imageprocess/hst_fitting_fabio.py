@@ -23,10 +23,8 @@ def process_hst(hst_file, day_code, output_dir):
 	utc_mid = header.get('UTC-MID', 'N/A')
 	print(f"HST image metadata:\n orientation: {orientat}\n time: {utc_mid}", flush=True)
 
-	# clean data, set background to 1e-20, and logarithmic brightness scale
-	hst_data[hst_data < 0] = 0
-	hst_data[np.isnan(hst_data)] = 0
-	log10_hst = np.log10(hst_data + 1e-20)
+	# clean data
+	hst_data[(hst_data < 0.0) | ~np.isfinite(hst_data)] = np.nan
 
 	# Calculate target distance
 	r_Didy_sys_bary = position_dict['Didy_sys_bary'][day_code] # Sun Body Center frame
@@ -48,10 +46,12 @@ def process_hst(hst_file, day_code, output_dir):
 	X, Y = np.meshgrid(x_km, y_km)   # km
 
 	# Plot HST observation
-	plt.figure(figsize=(8, 8))
-	pc = plt.pcolormesh(X, Y, log10_hst, cmap='cividis', shading='auto', vmin=-8, vmax=-2)#np.nanmax(log10_hst))
+	data = hst_data.copy()
+	data[~np.isfinite(data)] = 0.0
+	log10data = np.log10(data + 1e-20)
 
-	
+	plt.figure(figsize=(8, 8))
+	pc = plt.pcolormesh(X, Y, log10data, cmap='cividis', shading='auto', vmin=-8, vmax=-2)#np.nanmax(log10data))
 	plt.xlabel('X Distance (km)')
 	plt.ylabel('Y Distance (km)')
 	plt.title(f'HST on {utc_mid}  {nx}*{ny} pixel: {pixel_km:.1f}km')
@@ -66,7 +66,39 @@ def process_hst(hst_file, day_code, output_dir):
 	#plt.show()
 	plt.close()
 
-	return hst_data, log10_hst, x_km, y_km, pixel_km
+	return hst_data, x_km, y_km, pixel_km
+
+def estimate_background_floor(hst_data, roi_flat=None, clip_sigma=3.0, floor_sigma=3.0):
+	data = np.asarray(hst_data, dtype=float)
+
+	if roi_flat is not None and roi_flat.shape == data.reshape(-1).shape:
+		# Use pixels outside the fitted tail region.
+		sample = data.reshape(-1)[~roi_flat]
+	else:
+		sample = data.reshape(-1)
+
+	sample = sample[np.isfinite(sample)]
+	if sample.size == 0:
+		raise ValueError("No finite pixels available for background estimate.")
+
+	background_level = float(np.median(sample))
+	mad = float(np.median(np.abs(sample - background_level)))
+	robust_sigma = 1.4826 * mad
+
+	if robust_sigma > 0:
+		keep = np.abs(sample - background_level) <= clip_sigma * robust_sigma
+		clipped = sample[keep]
+		if clipped.size > 0:
+			background_level = float(np.median(clipped))
+			mad = float(np.median(np.abs(clipped - background_level)))
+			robust_sigma = 1.4826 * mad
+
+	# For log fitting, the floor should be a positive noise amplitude.
+	positive = data[np.isfinite(data) & (data > 0)]
+	tiny_positive = np.percentile(positive, 1) if positive.size else 1e-20
+
+	I_floor = max(floor_sigma * robust_sigma, tiny_positive, 1e-20)
+	return background_level, robust_sigma, I_floor
 
 def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
 	# Parameters
@@ -189,41 +221,45 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
 	
 	return sim_stack, np.array(rlist), np.array(d_away), np.array(Np_list), np.array(blist)
 
-def residuals_logSpace(weights, I_models, I_obs):
+def residuals_logSpace(weights, I_models, I_obs, I_floor):
 	I_fit = I_models @ weights
-	epsilon = 1e-20
-	return np.log10(I_obs + epsilon) - np.log10(I_fit + epsilon)
+	return np.log10(I_obs + I_floor) - np.log10(I_fit + I_floor)
 
-def fit_weight(simu, obsr, polygon_mask_1d):
+def fit_weight(simu, obsr, roi_flat):
 	# set fitting input X and Y
 	N_basis = np.shape(simu)[-1]
 	fit_input_X = simu.reshape(-1, N_basis)  # shape: (ny*nx, N_basis)
 	fit_input_Y = obsr.flatten()             # shape: (ny*nx)
 
-	# create a mask of HST meaningful signal (pixels of background signal 1e-20 are not used for fitting)
-	meaningful_signal_mask = np.log10(fit_input_Y + 1e-20) > -20.0
+	# Get the background level of the observation data
+	background_level, sigma_bg, I_floor = estimate_background_floor(fit_input_Y, roi_flat)
+	print(f"\n{'background_level':>20} {'sigma_bg':>20} {'I_floor':>20}\n"
+			  f"{background_level:>20.2e} {sigma_bg:>20.2e} {I_floor:>20.2e}\n",
+				flush=True)
 
-	if polygon_mask_1d.shape != meaningful_signal_mask.shape:
-		print("Error: Polygon mask shape mismatch. Using only meaningful signal mask.")
-		combined_mask = meaningful_signal_mask
+	# Create finite value mask
+	finite_mask = np.isfinite(fit_input_Y)
+
+	if roi_flat.shape != finite_mask.shape:
+		print("Error: roi_flat.shape mismatch. Using only finite_mask.")
+		combined_mask = finite_mask
 	else:
-		combined_mask = meaningful_signal_mask & polygon_mask_1d
+		combined_mask = finite_mask & roi_flat
 
-	# get the meaningful pixels from the HST data and simulated data using the mask
-	fit_input_Y_filtered = fit_input_Y[combined_mask]
+	# Filter the input data using the mask
 	fit_input_X_filtered = fit_input_X[combined_mask, :]
+	fit_input_Y_filtered = fit_input_Y[combined_mask]
 
 	# --- min/max values ---
 	sim_min = np.min(fit_input_X_filtered)
 	sim_max = np.max(fit_input_X_filtered)
 	hst_min = np.min(fit_input_Y_filtered)
 	hst_max = np.max(fit_input_Y_filtered)
-
 	# --- Formatted Print Statement ---
 	# The f-string formatting aligns the text and numbers into clean columns.
 	# :<20 means left-align in a 20-character space.
 	# :>15.2e means right-align in a 15-character space, formatted in scientific notation with 2 decimals.
-	print(f"{'':<20} {'min':>15} {'max':>15} \n",
+	print(f"{'Pixels to fit':<20} {'min':>15} {'max':>15} \n",
 	      f"{'-'*55} \n", # Optional: adds a separator line for clarity
 	      f"{'Simulation':<20} {sim_min:>15.2e} {sim_max:>15.2e} \n",
 	      f"{'HST Observation':<20} {hst_min:>15.2e} {hst_max:>15.2e}", flush=True)
@@ -244,7 +280,7 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 		residuals_logSpace,
 		initial_weights,
 		bounds=(lower_bounds, upper_bounds),
-		args=(fit_input_X_filtered, fit_input_Y_filtered),
+		args=(fit_input_X_filtered, fit_input_Y_filtered, I_floor),
 		verbose=1 # Helpful to see the convergence path
 	)
 	final_weights = result.x
@@ -280,13 +316,20 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 
 	return final_weights, weight_errors, I_fit
 
-def fitting_scatterplot(I_fit, obsr, output_dir):
-	x_data = np.log10(I_fit.flatten() + 1e-20)
-	y_data = np.log10(obsr.flatten() + 1e-20)
+def fitting_scatterplot(I_fit, obsr, output_dir, roi_flat=None):
+	x_data, y_data = I_fit.flatten(), obsr.flatten()
+	if roi_flat is not None:
+		mask = np.isfinite(y_data) & roi_flat
+	else:
+		mask = np.isfinite(y_data)
+
+	x_data_filtered, y_data_filtered = x_data[mask], y_data[mask]
+	log10x = np.log10(x_data_filtered + 1e-20)
+	log10y = np.log10(y_data_filtered + 1e-20)
 
 	# Find the combined min and max for both axes
-	min_val = min(np.min(x_data), np.min(y_data))
-	max_val = max(np.max(x_data), np.max(y_data))
+	min_val = min(np.min(log10x), np.min(log10y))
+	max_val = max(np.max(log10x), np.max(log10y))
 
 	# Add a little padding to the range
 	padding = (max_val - min_val) * 0.05
@@ -296,16 +339,10 @@ def fitting_scatterplot(I_fit, obsr, output_dir):
 
 	bin_edges = np.linspace(axis_min, axis_max, 251)
 
-	# mask 1: Create a mask to find where both I_fit and observation are at their floor value (1e-20)
-	zero_mask = (x_data <= -20) | (y_data <= -20.0)
-	num_zeros = np.sum(zero_mask)
-	x_data_filtered = x_data[~zero_mask]
-	y_data_filtered = y_data[~zero_mask]
-
 	# create 2D histogram for performance of model fit
 	_den, _, _ = np.histogram2d( # particle density of each pixel
-			x_data_filtered,        # x coordinate
-			y_data_filtered,        # y coordinate
+			log10x,        # x coordinate
+			log10y,        # y coordinate
 			bins=[bin_edges, bin_edges],
 			density=False  # Set True if you want normalized density
 	)
@@ -431,14 +468,14 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	
 	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/day_64.44_tail_mask_NuclRm.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_fabio_BldRm_NuclRm_TailDect_LinearFit/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_NuclRm_AutoMask_LogFit_Ifloor/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 	print(f"\n{'='*42}\nRunning {day_code}{' '*5}{start}--{stop}{' '*5}step={step}\n{'='*42}")
 
 	# process HST image
-	hst_data, log10_hst, x_km, y_km, pixel_km = process_hst(HST_FILE, day_code, OUTPUT_DIR)
+	hst_data, x_km, y_km, pixel_km = process_hst(HST_FILE, day_code, OUTPUT_DIR)
 
 	# get particle radial groups from day_0 data
 	rgs = map_radial_particle_groups(DAY0_FILE)
@@ -469,7 +506,7 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	constrain_mass(OUTPUT_DIR)
 
 	# make plots
-	fitting_scatterplot(I_fit, hst_data, OUTPUT_DIR)
+	fitting_scatterplot(I_fit, hst_data, OUTPUT_DIR, roi_flat)
 	vmin = [-8,-7,-6,-5,-4,-3]
 	for value in vmin:
 		plot_fitted_image(I_fit, pixel_km, value, OUTPUT_DIR)
@@ -483,7 +520,7 @@ def fit_different_regions():
 	os.makedirs(output_dir, exist_ok=True)
 	
 	# process HST image
-	hst_data, log10_hst, x_km, y_km, pixel_km = process_hst(hst_file, day_code, output_dir)
+	hst_data, x_km, y_km, pixel_km = process_hst(hst_file, day_code, output_dir)
 
 	# calculate intensity from simulation results
 	simu_data_dir = ("/home/linfel/linfel_data/"
@@ -543,7 +580,7 @@ def get_HST_image():
 		os.makedirs(output_dir, exist_ok=True)
 		
 		# process HST image
-		hst_data, log10_hst, x_km, y_km, pixel_km = process_hst(hst_file, day_code, output_dir)
+		hst_data, x_km, y_km, pixel_km = process_hst(hst_file, day_code, output_dir)
 
 def w_r_from_txt():
 	segments = [slice(10,60),slice(60,None) ]
