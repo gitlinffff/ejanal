@@ -223,7 +223,9 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
 
 def residuals_logSpace(weights, I_models, I_obs, I_floor):
 	I_fit = I_models @ weights
-	return np.log10(I_obs + I_floor) - np.log10(I_fit + I_floor)
+	log_obs = np.log10(I_obs + I_floor)
+	log_fit = np.log10(I_fit + I_floor)
+	return (log_obs - log_fit)
 
 def fit_weight(simu, obsr, roi_flat):
 	# set fitting input X and Y
@@ -286,30 +288,56 @@ def fit_weight(simu, obsr, roi_flat):
 	final_weights = result.x
 
 	# --- CALCULATE ERROR BARS (UNCERTAINTIES) ---
+	J = result.jac  # Jacobian
+	r = result.fun  # residuals
 
-	# 1. Extract the Jacobian (J) and the residuals (r)
-	J = result.jac
-	r = result.fun
-
-	# 2. Define m (data points) and n (parameters)
+	active_tol = 1e-12
+	free_mask = final_weights > active_tol
+	n_free = np.count_nonzero(free_mask)
 	m = fit_input_Y_filtered.size
-	n = initial_weights.size
+	dof = m - n_free
 
-	# Degrees of freedom
-	dof = m - n
+	weight_errors = np.full_like(final_weights, np.nan)
 
-	# 3. Calculate the estimated variance of the residuals (sigma_r^2)
-	r_variance = np.sum(r**2) / dof
+	if n_free > 0 and dof > 0:
+		J_free = J[:, free_mask]
 
-	# 4. Calculate the approximated Covariance Matrix (C)
-	try:
-		J_T_J_inv = np.linalg.pinv(J.T @ J)
-		C = r_variance * J_T_J_inv
-		weight_errors = np.sqrt(np.diag(C))    
-	except np.linalg.LinAlgError:
-		# Handle case where the matrix is singular (no unique inverse)
-		print("Warning: Cannot calculate covariance matrix. J^T J is singular.", flush=True)
-		weight_errors = np.full_like(final_weights, np.nan)
+		chi2 = np.sum(r**2)
+		reduced_chi2 = chi2 / dof
+
+		# Conservative scaling. If sigma_log is perfect, reduced_chi2 should be near 1.
+		scale = max(reduced_chi2, 1.0)
+
+		C_free = scale * np.linalg.pinv(J_free.T @ J_free)
+		weight_errors[free_mask] = np.sqrt(np.diag(C_free))
+
+		print(f"weighted log chi2={chi2:.4e}, dof={dof}, reduced_chi2={reduced_chi2:.4e}", flush=True)
+	else:
+		print("Warning: Cannot estimate covariance; no free weights or non-positive dof.", flush=True)
+
+#	# 1. Extract the Jacobian (J) and the residuals (r)
+#	J = result.jac
+#	r = result.fun
+#
+#	# 2. Define m (data points) and n (parameters)
+#	m = fit_input_Y_filtered.size
+#	n = initial_weights.size
+#
+#	# Degrees of freedom
+#	dof = m - n
+#
+#	# 3. Calculate the estimated variance of the residuals (sigma_r^2)
+#	r_variance = np.sum(r**2) / dof
+#
+#	# 4. Calculate the approximated Covariance Matrix (C)
+#	try:
+#		J_T_J_inv = np.linalg.pinv(J.T @ J)
+#		C = r_variance * J_T_J_inv
+#		weight_errors = np.sqrt(np.diag(C))    
+#	except np.linalg.LinAlgError:
+#		# Handle case where the matrix is singular (no unique inverse)
+#		print("Warning: Cannot calculate covariance matrix. J^T J is singular.", flush=True)
+#		weight_errors = np.full_like(final_weights, np.nan)
 
 	# Calculate final results
 	I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
@@ -468,7 +496,7 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	
 	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/day_64.44_tail_mask_NuclRm.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_NuclRm_AutoMask_LogFit_Ifloor/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/longterm_anal/{day_code}_NuclRm_AutoMask_LogFit_Ifloor2/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
