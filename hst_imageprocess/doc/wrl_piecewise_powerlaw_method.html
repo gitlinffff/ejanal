@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Weighted Piecewise Power-Law Fitting Method for Weight-Radius Data</title>
+  <script>
+    window.MathJax = {tex: {inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$','$$'], ['\\[','\\]']]}};
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; line-height: 1.58; color: #222; margin: 0; background: #f7f7f9; }
+    main { max-width: 980px; margin: 0 auto; padding: 2.2rem; background: white; }
+    h1, h2, h3 { line-height: 1.25; color: #111827; }
+    h1 { font-size: 2.0rem; border-bottom: 3px solid #e5e7eb; padding-bottom: 0.7rem; }
+    h2 { margin-top: 2.1rem; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.3rem; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    pre { background: #111827; color: #f9fafb; padding: 1rem; border-radius: 8px; overflow-x: auto; }
+    .note { border-left: 4px solid #2563eb; background: #eff6ff; padding: 0.8rem 1rem; margin: 1rem 0; }
+    .warn { border-left: 4px solid #d97706; background: #fffbeb; padding: 0.8rem 1rem; margin: 1rem 0; }
+    table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+    th, td { border: 1px solid #d1d5db; padding: 0.55rem 0.7rem; vertical-align: top; }
+    th { background: #f3f4f6; }
+    .small { font-size: 0.94rem; color: #4b5563; }
+  </style>
+</head>
+<body>
+<main>
+<h1>Weighted Piecewise Power-Law Fitting Method for Weight-Radius Data</h1>
+
+<p>This document describes the algorithm implemented in <code>plot_wrl_auto_summary_weighted.py</code>. The goal is to fit a power-law or broken power-law relation between fitted particle weights and particle radius, while accounting for the formal error bar of each weight.</p>
+
+<div class="note">
+  <strong>Core idea.</strong> The physical model is a power law in linear space, but a straight line in log-log space. Therefore the script fits <code>log10(weights)</code> as a function of <code>log10(radius)</code>, using weighted least squares based on the propagated uncertainty of each log-weight point.
+</div>
+
+<h2>1. Input data and notation</h2>
+
+<p>Each subdirectory contains a file named <code>w_r.csv</code> with at least three columns:</p>
+
+<table>
+<thead><tr><th>Column</th><th>Meaning</th><th>Symbol</th></tr></thead>
+<tbody>
+<tr><td><code>radius</code></td><td>Particle radius in meters</td><td>$r_i$</td></tr>
+<tr><td><code>weights</code></td><td>Fitted weight for radius bin $i$</td><td>$w_i$</td></tr>
+<tr><td><code>errors</code></td><td>Formal uncertainty of $w_i$</td><td>$\sigma_{w,i}$</td></tr>
+</tbody>
+</table>
+
+<p>The script sorts the points by increasing radius before any fitting is performed. Only immediate subdirectories of <code>base_dir</code> are processed, preserving the original workflow:</p>
+
+<pre><code>base_dir -&gt; sub_dir -&gt; w_r.csv -&gt; w_r.png + w_r_fit_summary_1.csv</code></pre>
+
+<h2>2. Power-law model</h2>
+
+<p>A single power law has the form</p>
+
+$$w(r) = C r^\kappa,$$
+
+<p>where $C$ is the normalization and $\kappa$ is the power-law slope. Taking base-10 logarithms gives</p>
+
+$$\log_{10} w_i = \kappa \log_{10} r_i + b,$$
+
+<p>where $b = \log_{10} C$. Define</p>
+
+$$x_i = \log_{10} r_i, \qquad y_i = \log_{10} w_i.$$
+
+<p>The fitted line is</p>
+
+$$y_i = \kappa x_i + b + \epsilon_i.$$
+
+<h2>3. Propagating weight errors into log space</h2>
+
+<p>The input uncertainty is given in linear weight space as $\sigma_{w,i}$. Since the fitting is done in log space, the script propagates this uncertainty to $y_i = \log_{10} w_i$.</p>
+
+<p>Using first-order error propagation,</p>
+
+$$\sigma_{y,i} = \left|\frac{d\log_{10}w}{dw}\right|\sigma_{w,i} = \frac{\sigma_{w,i}}{w_i \ln 10}.$$
+
+<p>In code, this is</p>
+
+<pre><code>log_w_err = errors / (weights * np.log(10.0))</code></pre>
+
+<p>This means points with large relative uncertainty $\sigma_{w,i}/w_i$ receive large log-space uncertainty and therefore lower statistical weight in the line fit.</p>
+
+<h2>4. Validity and confidence filtering</h2>
+
+<h3>4.1 Mathematical validity mask</h3>
+
+<p>Because the fit uses logarithms, the script first removes mathematically invalid points:</p>
+
+$$r_i > 0, \qquad w_i > 0, \qquad \sigma_{w,i} > 0,$$
+
+<p>and all three quantities must be finite.</p>
+
+<h3>4.2 Low-confidence points</h3>
+
+<p>The script then applies a confidence mask based on the log-weight uncertainty:</p>
+
+$$\sigma_{y,i} \leq \sigma_{y,\max}.$$
+
+<p>The default threshold is</p>
+
+$$\sigma_{y,\max} = 0.5 \ \mathrm{dex}.$$
+
+<p>A 0.5 dex uncertainty corresponds to an uncertainty of approximately a factor of $10^{0.5} \approx 3.16$ in weight. These points are not deleted from the plot; they are marked as low-confidence and are not used in the default fit.</p>
+
+<div class="warn">
+  <strong>Interpretation.</strong> Large-error points are not automatically treated as physical outliers. Their large uncertainty already means they are weak constraints. The confidence threshold only prevents extremely uncertain bins from controlling endpoint trimming, transition selection, or summary slopes.
+</div>
+
+<h2>5. Weighted log-log linear regression</h2>
+
+<p>For a set of selected points, the script fits</p>
+
+$$y_i = \kappa x_i + b$$
+
+<p>by minimizing the weighted chi-square objective</p>
+
+$$\chi^2 = \sum_{i=1}^{N}\left(\frac{y_i - \kappa x_i - b}{\sigma_{y,i}}\right)^2.$$
+
+<p>In matrix form, define</p>
+
+$$\mathbf{A}=\begin{bmatrix}x_1 & 1 \\ x_2 & 1 \\ \vdots & \vdots \\ x_N & 1\end{bmatrix}, \qquad \boldsymbol{\beta}=\begin{bmatrix}\kappa \\ b\end{bmatrix}, \qquad \mathbf{y}=\begin{bmatrix}y_1 \\ y_2 \\ \vdots \\ y_N\end{bmatrix}.$$
+
+<p>The diagonal inverse-variance weights are</p>
+
+$$\mathbf{W}=\mathrm{diag}\left(\frac{1}{\sigma_{y,1}^2}, \frac{1}{\sigma_{y,2}^2}, \ldots, \frac{1}{\sigma_{y,N}^2}\right).$$
+
+<p>The weighted least-squares solution is</p>
+
+$$\hat{\boldsymbol{\beta}} = (\mathbf{A}^T\mathbf{W}\mathbf{A})^{-1}\mathbf{A}^T\mathbf{W}\mathbf{y}.$$
+
+<p>The script uses a pseudo-inverse for numerical stability:</p>
+
+<pre><code>cov = np.linalg.pinv(A.T @ (inv_var[:, None] * A))
+slope, intercept = cov @ (A.T @ (inv_var * log_w))</code></pre>
+
+<h2>6. Slope uncertainty</h2>
+
+<p>The formal covariance matrix of the fitted parameters is</p>
+
+$$\mathbf{C}_{\beta} \approx (\mathbf{A}^T\mathbf{W}\mathbf{A})^{-1}.$$
+
+<p>The formal slope uncertainty is</p>
+
+$$\sigma_\kappa = \sqrt{C_{\beta,11}}.$$
+
+<p>The script makes this more conservative when the residual scatter exceeds what the supplied error bars imply. It computes</p>
+
+$$\chi^2_\nu = \frac{\chi^2}{\nu}, \qquad \nu = N - 2,$$
+
+<p>and uses the scale factor</p>
+
+$$s = \max(1, \chi^2_\nu).$$
+
+<p>The reported slope uncertainty is</p>
+
+$$\sigma_\kappa = \sqrt{s C_{\beta,11}}.$$
+
+<h2>7. Endpoint trimming</h2>
+
+<p>Some sample files show hooked or deviating points at the smallest or largest radius ends. The script searches over possible left and right endpoint trims while keeping one contiguous fitting core.</p>
+
+<p>For a candidate trimmed interval $[a,b]$, it performs a single weighted log-log line fit and evaluates</p>
+
+$$S_{\mathrm{trim}} = \mathrm{BIC}_{\mathrm{single}} + \lambda_{\mathrm{trim}}(n_{\mathrm{left}} + n_{\mathrm{right}}),$$
+
+<p>where $n_{\mathrm{left}}$ and $n_{\mathrm{right}}$ are the number of removed endpoints. The default penalty is</p>
+
+$$\lambda_{\mathrm{trim}} = 0.02.$$
+
+<p>The interval with the smallest score is selected as the candidate fitting core.</p>
+
+<h2>8. Internal outlier rejection</h2>
+
+<p>After endpoint trimming, the script rejects isolated interior outliers using a local interpolation test in log-log space.</p>
+
+<p>For an interior point $j$, the local expected value is interpolated between its two neighboring retained points:</p>
+
+$$y_{\mathrm{ref},j} = y_{j-1} + \frac{x_j - x_{j-1}}{x_{j+1}-x_{j-1}}(y_{j+1}-y_{j-1}).$$
+
+<p>The error-normalized local deviation is</p>
+
+$$z_j = \frac{|y_j - y_{\mathrm{ref},j}|}{\sigma_{y,j}}.$$
+
+<p>The script rejects an isolated interior point only if</p>
+
+$$z_j > z_{\max},$$
+
+<p>with default</p>
+
+$$z_{\max}=5.$$
+
+<p>This avoids rejecting a point merely because it looks visually far from its neighbors; it must be far compared with its own error bar.</p>
+
+<h2>9. One-line versus two-piece power-law selection</h2>
+
+<h3>9.1 Single-line model</h3>
+
+<p>The single-line model is</p>
+
+$$y_i = \kappa x_i + b.$$
+
+<p>It has two fitted parameters: $\kappa$ and $b$. Its Bayesian Information Criterion is</p>
+
+$$\mathrm{BIC}_1 = \chi^2_1 + 2\ln N.$$
+
+<h3>9.2 Two-piece model</h3>
+
+<p>The two-piece model searches over a transition index $t$. The transition index is defined as the last point in the left segment. The model is</p>
+
+$$y_i = \begin{cases} \kappa_1 x_i + b_1, & i \leq t, \\ \kappa_2 x_i + b_2, & i > t. \end{cases}$$
+
+<p>For each possible transition index, the script fits the left and right segments independently. The two-piece chi-square is</p>
+
+$$\chi^2_2(t) = \chi^2_{\mathrm{left}}(t) + \chi^2_{\mathrm{right}}(t).$$
+
+<p>The two-piece BIC used in the script is</p>
+
+$$\mathrm{BIC}_2(t) = \chi^2_2(t) + 5\ln N.$$
+
+<p>The term $5\ln N$ counts four line parameters plus one searched transition location.</p>
+
+<h3>9.3 Acceptance criterion</h3>
+
+<p>The best two-piece model is accepted only if it improves the BIC by more than the threshold:</p>
+
+$$\Delta\mathrm{BIC} = \mathrm{BIC}_1 - \min_t \mathrm{BIC}_2(t) > \Delta\mathrm{BIC}_{\min}.$$
+
+<p>The default is</p>
+
+$$\Delta\mathrm{BIC}_{\min}=6.$$
+
+<p>This prevents the script from selecting a broken power law merely because adding parameters always reduces residuals.</p>
+
+<h2>10. Plot and summary output</h2>
+
+<p>For each processed subdirectory, the script creates <code>w_r.png</code>. The plot includes:</p>
+
+<ul>
+<li>all valid data points with error bars,</li>
+<li>low-confidence points,</li>
+<li>trimmed or rejected outliers,</li>
+<li>points used in the final fit,</li>
+<li>one or two fitted power-law lines,</li>
+<li>the beginning radius, transition radius, and end radius in that order.</li>
+</ul>
+
+<p>The summary CSV contains the selected model type, number of total/valid/low-confidence/rejected/fitted points, BIC, chi-square, transition radius if present, slopes, slope errors, and reduced chi-square values.</p>
+
+<h2>11. Recommended interpretation</h2>
+
+<p>The reported slope should be interpreted as the best weighted log-log power-law slope under the adopted filtering and model-selection rules. If the slope changes strongly when varying <code>MAX_LOG_WEIGHT_ERROR</code>, <code>OUTLIER_Z_THRESHOLD</code>, or <code>DELTA_BIC_THRESHOLD</code>, then the inferred power law is not robust.</p>
+
+<p>For final scientific analysis, a useful robustness test is to repeat the summary with</p>
+
+<pre><code>MAX_LOG_WEIGHT_ERROR = 0.5, 0.7, 1.0</code></pre>
+
+<p>and check whether the transition radius and slopes remain stable.</p>
+
+</main>
+</body>
+</html>

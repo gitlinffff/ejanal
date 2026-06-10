@@ -1,0 +1,276 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb, bm}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{listings}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible
+}
+
+\title{Weighted Piecewise Power-Law Fitting Method for Weight--Radius Data}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Purpose}
+
+This document describes the algorithm implemented in \texttt{plot\_wrl\_auto\_summary\_weighted.py}. The goal is to fit a power-law or broken power-law relation between fitted particle weights and particle radius, while accounting for the formal uncertainty of each fitted weight.
+
+The physical model is a power law in linear space, but a straight line in log--log space. Therefore the script fits \(\log_{10}(w)\) as a function of \(\log_{10}(r)\), using weighted least squares based on the propagated uncertainty of each log-weight point.
+
+\section{Input Data and Notation}
+
+Each subdirectory contains a file named \texttt{w\_r.csv} with at least three columns:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Column & Meaning & Symbol \\
+\midrule
+\texttt{radius} & particle radius in meters & \(r_i\) \\
+\texttt{weights} & fitted weight for radius bin \(i\) & \(w_i\) \\
+\texttt{errors} & formal uncertainty of \(w_i\) & \(\sigma_{w,i}\) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The script sorts the points by increasing radius before fitting. The original workflow is preserved:
+
+\begin{lstlisting}
+base_dir -> sub_dir -> w_r.csv -> w_r.png + w_r_fit_summary_1.csv
+\end{lstlisting}
+
+\section{Power-Law Model}
+
+A single power law has the form
+\begin{equation}
+  w(r) = C r^\kappa,
+\end{equation}
+where \(C\) is the normalization and \(\kappa\) is the power-law slope. Taking base-10 logarithms gives
+\begin{equation}
+  \log_{10} w_i = \kappa \log_{10} r_i + b,
+\end{equation}
+where \(b = \log_{10} C\). Define
+\begin{equation}
+  x_i = \log_{10} r_i, \qquad y_i = \log_{10} w_i.
+\end{equation}
+The fitted line is
+\begin{equation}
+  y_i = \kappa x_i + b + \epsilon_i.
+\end{equation}
+
+\section{Propagation of Weight Errors into Log Space}
+
+The input uncertainty is given in linear weight space as \(\sigma_{w,i}\). Since the line fitting is performed in log space, the uncertainty must be propagated to \(y_i = \log_{10} w_i\). First-order error propagation gives
+\begin{equation}
+  \sigma_{y,i}
+  = \left|\frac{d\log_{10}w}{dw}\right| \sigma_{w,i}
+  = \frac{\sigma_{w,i}}{w_i \ln 10}.
+\end{equation}
+In code this is
+\begin{lstlisting}
+log_w_err = errors / (weights * np.log(10.0))
+\end{lstlisting}
+Thus points with large relative uncertainty \(\sigma_{w,i}/w_i\) receive large log-space uncertainty and therefore lower statistical weight in the fit.
+
+\section{Validity and Confidence Filtering}
+
+\subsection{Mathematical validity}
+
+Because the fit uses logarithms, the script first removes mathematically invalid points:
+\begin{equation}
+  r_i > 0, \qquad w_i > 0, \qquad \sigma_{w,i} > 0,
+\end{equation}
+and all three quantities must be finite.
+
+\subsection{Low-confidence points}
+
+The script then applies a confidence mask based on the log-weight uncertainty:
+\begin{equation}
+  \sigma_{y,i} \leq \sigma_{y,\max}.
+\end{equation}
+The default threshold is
+\begin{equation}
+  \sigma_{y,\max} = 0.5~\mathrm{dex}.
+\end{equation}
+A 0.5 dex uncertainty corresponds to an uncertainty of approximately a factor of \(10^{0.5} \approx 3.16\) in weight.
+
+Large-error points are not interpreted as physical outliers. Their large uncertainty already means they are weak constraints. The threshold prevents extremely uncertain bins from controlling endpoint trimming, transition selection, or summary slopes. These points are still shown on the plot.
+
+\section{Weighted Log--Log Linear Regression}
+
+For a selected set of points, the script fits
+\begin{equation}
+  y_i = \kappa x_i + b
+\end{equation}
+by minimizing the weighted chi-square objective
+\begin{equation}
+  \chi^2 = \sum_{i=1}^{N}\left(\frac{y_i - \kappa x_i - b}{\sigma_{y,i}}\right)^2.
+\end{equation}
+
+In matrix form,
+\begin{equation}
+  \mathbf{A}=\begin{bmatrix}
+  x_1 & 1 \\
+  x_2 & 1 \\
+  \vdots & \vdots \\
+  x_N & 1
+  \end{bmatrix}, \qquad
+  \bm{\beta}=\begin{bmatrix}\kappa \\ b\end{bmatrix}, \qquad
+  \mathbf{y}=\begin{bmatrix}y_1 \\ y_2 \\ \vdots \\ y_N\end{bmatrix}.
+\end{equation}
+The diagonal inverse-variance matrix is
+\begin{equation}
+  \mathbf{W}=\mathrm{diag}\left(\frac{1}{\sigma_{y,1}^2},\frac{1}{\sigma_{y,2}^2},\ldots,\frac{1}{\sigma_{y,N}^2}\right).
+\end{equation}
+The weighted least-squares solution is
+\begin{equation}
+  \hat{\bm{\beta}} = (\mathbf{A}^{T}\mathbf{W}\mathbf{A})^{-1}\mathbf{A}^{T}\mathbf{W}\mathbf{y}.
+\end{equation}
+The implementation uses a pseudo-inverse for numerical stability:
+\begin{lstlisting}
+cov = np.linalg.pinv(A.T @ (inv_var[:, None] * A))
+slope, intercept = cov @ (A.T @ (inv_var * log_w))
+\end{lstlisting}
+
+\section{Slope Uncertainty}
+
+The formal covariance matrix of the fitted parameters is approximately
+\begin{equation}
+  \mathbf{C}_{\beta} \approx (\mathbf{A}^{T}\mathbf{W}\mathbf{A})^{-1}.
+\end{equation}
+The formal slope uncertainty is
+\begin{equation}
+  \sigma_{\kappa} = \sqrt{C_{\beta,11}}.
+\end{equation}
+
+The script makes this more conservative when the residual scatter exceeds what the supplied error bars imply. It computes
+\begin{equation}
+  \chi^2_{\nu} = \frac{\chi^2}{\nu}, \qquad \nu = N - 2,
+\end{equation}
+and uses
+\begin{equation}
+  s = \max(1, \chi^2_{\nu}).
+\end{equation}
+The reported slope uncertainty is
+\begin{equation}
+  \sigma_{\kappa} = \sqrt{s C_{\beta,11}}.
+\end{equation}
+
+\section{Endpoint Trimming}
+
+Some datasets contain hooked or strongly deviating points at the smallest or largest radius ends. The script searches possible left and right endpoint trims while keeping one contiguous fitting core.
+
+For a candidate trimmed interval, it performs a single weighted log--log line fit and evaluates
+\begin{equation}
+  S_{\mathrm{trim}} = \mathrm{BIC}_{\mathrm{single}} + \lambda_{\mathrm{trim}}(n_{\mathrm{left}} + n_{\mathrm{right}}),
+\end{equation}
+where \(n_{\mathrm{left}}\) and \(n_{\mathrm{right}}\) are the numbers of removed endpoints. The default endpoint penalty is
+\begin{equation}
+  \lambda_{\mathrm{trim}} = 0.02.
+\end{equation}
+The interval with the smallest score is selected as the candidate fitting core.
+
+\section{Internal Outlier Rejection}
+
+After endpoint trimming, the script rejects isolated interior outliers using a local interpolation test in log--log space. For an interior point \(j\), the local expected value is interpolated between the two neighboring retained points:
+\begin{equation}
+  y_{\mathrm{ref},j}
+  = y_{j-1} + \frac{x_j - x_{j-1}}{x_{j+1}-x_{j-1}}(y_{j+1}-y_{j-1}).
+\end{equation}
+The error-normalized local deviation is
+\begin{equation}
+  z_j = \frac{|y_j - y_{\mathrm{ref},j}|}{\sigma_{y,j}}.
+\end{equation}
+The script rejects an isolated interior point only if
+\begin{equation}
+  z_j > z_{\max},
+\end{equation}
+with default
+\begin{equation}
+  z_{\max}=5.
+\end{equation}
+This avoids rejecting a point only because it is visually far from its neighbors; it must be far compared with its own error bar.
+
+\section{One-Line Versus Two-Piece Model Selection}
+
+\subsection{Single-line model}
+
+The single-line model is
+\begin{equation}
+  y_i = \kappa x_i + b.
+\end{equation}
+It has two fitted parameters. Its Bayesian Information Criterion is
+\begin{equation}
+  \mathrm{BIC}_{1} = \chi^2_{1} + 2\ln N.
+\end{equation}
+
+\subsection{Two-piece model}
+
+The two-piece model searches over a transition index \(t\). The transition index is defined as the last point in the left segment. The model is
+\begin{equation}
+  y_i =
+  \begin{cases}
+    \kappa_1 x_i + b_1, & i \leq t, \\
+    \kappa_2 x_i + b_2, & i > t.
+  \end{cases}
+\end{equation}
+For each possible transition index, the script fits the left and right segments independently. The two-piece chi-square is
+\begin{equation}
+  \chi^2_2(t)=\chi^2_{\mathrm{left}}(t)+\chi^2_{\mathrm{right}}(t).
+\end{equation}
+The BIC used for the two-piece model is
+\begin{equation}
+  \mathrm{BIC}_2(t)=\chi^2_2(t)+5\ln N.
+\end{equation}
+The term \(5\ln N\) counts four line parameters plus one searched transition location.
+
+\subsection{Acceptance criterion}
+
+The best two-piece model is accepted only if it improves the BIC by more than the chosen threshold:
+\begin{equation}
+  \Delta \mathrm{BIC}
+  = \mathrm{BIC}_{1} - \min_t \mathrm{BIC}_{2}(t)
+  > \Delta\mathrm{BIC}_{\min}.
+\end{equation}
+The default is
+\begin{equation}
+  \Delta\mathrm{BIC}_{\min}=6.
+\end{equation}
+This prevents the script from selecting a broken power law merely because adding more parameters always reduces residuals.
+
+\section{Plot and Summary Output}
+
+For each processed subdirectory, the script creates \texttt{w\_r.png}. The plot includes:
+\begin{itemize}[leftmargin=*]
+  \item all valid data points with error bars;
+  \item low-confidence points;
+  \item trimmed or rejected outliers;
+  \item points used in the final fit;
+  \item one or two fitted power-law lines;
+  \item the beginning radius, transition radius, and end radius in that order.
+\end{itemize}
+
+The summary CSV contains the selected model type, number of total/valid/low-confidence/rejected/fitted points, BIC, chi-square, transition radius if present, slopes, slope errors, and reduced chi-square values.
+
+\section{Recommended Interpretation}
+
+The reported slope should be interpreted as the best weighted log--log power-law slope under the adopted filtering and model-selection rules. If the slope changes strongly when varying \texttt{MAX\_LOG\_WEIGHT\_ERROR}, \texttt{OUTLIER\_Z\_THRESHOLD}, or \texttt{DELTA\_BIC\_THRESHOLD}, then the inferred power law is not robust.
+
+A useful robustness test is to repeat the summary with
+\begin{lstlisting}
+MAX_LOG_WEIGHT_ERROR = 0.5, 0.7, 1.0
+\end{lstlisting}
+and check whether the transition radius and slopes remain stable.
+
+\end{document}
