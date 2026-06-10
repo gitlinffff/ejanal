@@ -219,12 +219,12 @@ def process_one(day_code, h5_path, output_root, args):
 	mask_no_nucleus_1d = mask_no_nucleus_2d.ravel()
 
 	output_dir = build_output_dir(output_root, day_code, "auto_mask")
-	mask_path = os.path.join(output_dir, "tail_mask.npy")
-	mask_no_nucleus_path = os.path.join(output_dir, "tail_mask_no_nucleus.npy")
-	overlay_path = os.path.join(output_dir, "tail_overlay.png")
-	masked_path = os.path.join(output_dir, "tail_masked.png")
-	overlay_no_nucleus_path = os.path.join(output_dir, "tail_overlay_no_nucleus.png")
-	masked_no_nucleus_path = os.path.join(output_dir, "tail_masked_no_nucleus.png")
+	mask_path = os.path.join(output_dir, "tail_mask_NuclOn.npy")
+	mask_no_nucleus_path = os.path.join(output_dir, "tail_mask_NuclRm.npy")
+	overlay_path = os.path.join(output_dir, "tail_overlay_NuclOn.png")
+	masked_path = os.path.join(output_dir, "tail_masked_NuclOn.png")
+	overlay_no_nucleus_path = os.path.join(output_dir, "tail_overlay_NuclRm.png")
+	masked_no_nucleus_path = os.path.join(output_dir, "tail_masked_NuclRm.png")
 	metadata_path = os.path.join(output_dir, "tail_mask_metadata.json")
 
 	np.save(mask_path, mask_1d)
@@ -234,14 +234,8 @@ def process_one(day_code, h5_path, output_root, args):
 
 	plot_tail_overlay(log10_h5, mask_2d, extent, overlay_path, f"{day_code}: detected tail", metadata)
 	plot_masked_tail(log10_h5, mask_2d, extent, masked_path, f"{day_code}: tail-only mask")
-	plot_tail_overlay(
-		log10_h5,
-		mask_no_nucleus_2d,
-		extent,
-		overlay_no_nucleus_path,
-		f"{day_code}: detected tail without nucleus",
-		metadata,
-	)
+	plot_tail_overlay(log10_h5, mask_no_nucleus_2d, extent, overlay_no_nucleus_path,
+	                  f"{day_code}: detected tail without nucleus", metadata)
 	plot_masked_tail(log10_h5, mask_no_nucleus_2d, extent, masked_no_nucleus_path, f"{day_code}: tail-only mask without nucleus")
 
 	print(

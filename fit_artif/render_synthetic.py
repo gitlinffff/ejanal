@@ -34,7 +34,10 @@ def get_hubble_pixel_km(day_code):
 
 	return pixel_km
 
-def plot_fitted_image(I_fit, pixel_km, vmin, output_dir):
+def plot_fitted_image(I_fit, pixel_km, vmin, output_name):
+	I_fit[(I_fit < 0) | ~np.isfinite(I_fit)] = 0
+	log10_fit = np.log10(I_fit + 1e-20)
+
 	# Create meshgrid for bin edges
 	ny, nx = I_fit.shape
 	x_km = np.arange(nx+1) * pixel_km
@@ -45,13 +48,10 @@ def plot_fitted_image(I_fit, pixel_km, vmin, output_dir):
 
 	# Plot pcolormesh
 	plt.figure(figsize=(8, 8))
-
-	log10_fit = np.log10(I_fit + 1e-20)
 	pc = plt.pcolormesh(X, Y, log10_fit, cmap='cividis', shading='auto', vmin=vmin, vmax=-2)#np.nanmax(log10_fit))
-
 	plt.xlabel('Projected X [km]')
 	plt.ylabel('Projected Y [km]')
-	plt.title('Intensity Fitting on View Plane')
+	#plt.title('Artificial Mimic HST Image')
 	plt.grid(True, linestyle='--', linewidth=0.1, color='red', alpha=0.7)
 	plt.gca().set_aspect('equal', adjustable='box')
 
@@ -60,7 +60,6 @@ def plot_fitted_image(I_fit, pixel_km, vmin, output_dir):
 	cbar.set_label(r'$\log_{10}$(Brightness) [$W m^{-2} \mu m^{-1} sr^{-1}$]')
 
 	plt.tight_layout()
-	output_name = os.path.join(output_dir, f"fitted_image_vmin{vmin}.png")
 	plt.savefig(output_name, dpi=300, bbox_inches='tight', pad_inches=0.1)
 	#plt.show()
 	plt.close()

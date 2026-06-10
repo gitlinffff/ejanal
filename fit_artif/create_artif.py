@@ -13,6 +13,8 @@ from astropy.io import fits
 from scipy.optimize import least_squares
 
 from coordinates import position_dict, day_hstfile_mapping, day_time_mapping, r_sky_north
+from divide_ejectacone import map_radial_particle_groups
+from render_synthetic import plot_fitted_image
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,8 +22,6 @@ HST_IMAGEPROCESS_DIR = os.path.normpath(os.path.join(HERE, "..", "hst_imageproce
 if HST_IMAGEPROCESS_DIR not in sys.path:
 	sys.path.insert(0, HST_IMAGEPROCESS_DIR)
 
-from divide_ejectacone import map_radial_particle_groups
-from render_synthetic import plot_fitted_image
 
 
 def process_hst(hst_file, day_code, output_dir, plot_or_not=True):
@@ -216,6 +216,46 @@ def make_piecewise_template(radii, kappa_small, kappa_large, transition_radius_m
 	return template
 
 
+def learn_background_noise(reference_hst_path, target_shape, noise_scale=1.0, rng_seed=0, clip_sigma=3.0):
+	if noise_scale <= 0:
+		return np.zeros(target_shape, dtype=float)
+
+	with fits.open(reference_hst_path) as hdul:
+		reference_data = np.asarray(hdul[0].data, dtype=float)
+
+	finite_data = reference_data[np.isfinite(reference_data)]
+	if finite_data.size == 0:
+		raise ValueError(f"No finite pixels found in reference HST image: {reference_hst_path}")
+
+	background_level = float(np.median(finite_data))
+	mad = float(np.median(np.abs(finite_data - background_level)))
+	robust_sigma = 1.4826 * mad
+	if robust_sigma == 0:
+		noise_samples = finite_data - background_level
+	else:
+		background_mask = np.abs(reference_data - background_level) <= clip_sigma * robust_sigma
+		noise_samples = reference_data[background_mask] - background_level
+
+	noise_samples = noise_samples[np.isfinite(noise_samples)]
+	if noise_samples.size == 0:
+		raise ValueError(f"Unable to extract background-noise samples from {reference_hst_path}")
+
+	rng = np.random.default_rng(rng_seed)
+	sampled_noise = rng.choice(noise_samples, size=int(np.prod(target_shape)), replace=True).reshape(target_shape)
+	return noise_scale * (background_level + sampled_noise)
+
+
+def apply_background_noise(i_fit, reference_hst_path, noise_scale=1.0, rng_seed=0, clip_sigma=3.0):
+	noise_map = learn_background_noise(
+		reference_hst_path=reference_hst_path,
+		target_shape=i_fit.shape,
+		noise_scale=noise_scale,
+		rng_seed=rng_seed,
+		clip_sigma=clip_sigma,
+	)
+	return i_fit + noise_map
+
+
 def residuals(scale, i_models, i_obs, template_weights):
 	effective_weights = scale[0] * template_weights
 	i_fit = i_models @ effective_weights
@@ -285,46 +325,6 @@ def fit_weight(simu, obsr, polygon_mask_1d, template_weights):
 	return best_scale, scale_error, final_weights, weight_errors, i_fit
 
 
-def fitting_scatterplot(i_fit, obsr, output_dir):
-	x_data = np.log10(i_fit.flatten() + 1e-20)
-	y_data = np.log10(obsr.flatten() + 1e-20)
-
-	min_val = min(np.min(x_data), np.min(y_data))
-	max_val = max(np.max(x_data), np.max(y_data))
-	padding = (max_val - min_val) * 0.05
-	axis_min = min_val - padding
-	axis_max = max_val + padding
-	axis_limits = [axis_min, axis_max]
-	bin_edges = np.linspace(axis_min, axis_max, 251)
-
-	zero_mask = (x_data <= -20) | (y_data <= -20.0)
-	x_data_filtered = x_data[~zero_mask]
-	y_data_filtered = y_data[~zero_mask]
-
-	density, _, _ = np.histogram2d(
-		x_data_filtered,
-		y_data_filtered,
-		bins=[bin_edges, bin_edges],
-		density=False,
-	)
-	density = density.T
-	X, Y = np.meshgrid(bin_edges, bin_edges)
-
-	plt.figure(figsize=(8, 8))
-	pc = plt.pcolormesh(X, Y, density, cmap="cividis", shading="auto")
-	plt.plot(axis_limits, axis_limits, "r--", label="y=x")
-	cbar = plt.colorbar(pc, orientation="horizontal", pad=0.1, shrink=0.5, aspect=30)
-	cbar.set_label(r"Number of Points per Bin")
-	plt.gca().set_aspect("equal", adjustable="box")
-	plt.xlim(axis_limits)
-	plt.ylim(axis_limits)
-	plt.xlabel("Predicted Intensity (log10)")
-	plt.ylabel("Observed Intensity (log10)")
-	plt.title("Model Fit vs. Observation (Density Plot)")
-	plt.legend(loc="lower right")
-	plt.grid(True, linestyle="--", alpha=0.3)
-	plt.savefig(os.path.join(output_dir, "modelfit_scatterplot_.png"), dpi=300, bbox_inches="tight")
-	plt.close()
 
 
 def plot_w_r(radius, weights, errors, output_dir, transition_radius_m):
@@ -378,7 +378,7 @@ def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir
 	default_simu = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	default_day0 = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	default_roi = f"/Users/linfel/didymos/longterm_anal/{day_code}/clip_hst_NuclRm_1dmask.npy"
-	default_output = f"/Users/linfel/didymos/longterm_anal/{day_code}_powerlaw_artifial_synthetic"
+	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artificial_noise"
 
 	return {
 		"hst_path": hst_path or default_hst,
@@ -387,6 +387,10 @@ def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir
 		"roi_path": roi_path or default_roi,
 		"output_root": output_root or default_output,
 	}
+
+
+def build_noise_reference_path(noise_reference_hst):
+	return noise_reference_hst or "/Users/linfel/didymos/hst_raw_JianyangLi/16674/stack_31_long.fits"
 
 
 def run_constrained_fit(args):
@@ -482,16 +486,24 @@ def run_constrained_fit(args):
 		f.write(f"transition_radius_mm={args.transition_radius_mm}\n")
 		f.write(f"scale={scale:.8e}\n")
 		f.write(f"scale_error={scale_error:.8e}\n")
+		f.write(f"noise_reference_hst={build_noise_reference_path(args.noise_reference_hst)}\n")
+		f.write(f"noise_scale={args.noise_scale:.8e}\n")
+		f.write(f"noise_seed={args.noise_seed}\n")
 
-	save_array_to_h5(os.path.join(output_dir, "I_fit.h5"), "intensity", i_fit)
-	loaded_i_fit = load_array_from_h5(os.path.join(output_dir, "I_fit.h5"), "intensity")
-	is_identical = np.allclose(i_fit, loaded_i_fit, rtol=1e-14, atol=1e-14)
-	print(f"Verification: Are original and loaded arrays identical? {is_identical}", flush=True)
 
-	fitting_scatterplot(i_fit, hst_data, output_dir)
+	for scale in np.linspace(1, 5, 5) * args.noise_scale:
+		i_fit_noisy = apply_background_noise(
+			i_fit,
+			reference_hst_path=build_noise_reference_path(args.noise_reference_hst),
+			noise_scale=scale,
+			rng_seed=args.noise_seed,
+		)
+
+		save_array_to_h5(os.path.join(output_dir, f"I_artif_scale{scale:.0f}.h5"), "intensity", i_fit_noisy)
+		plot_fitted_image(i_fit_noisy, pixel_km, -8,
+		                  os.path.join(output_dir, f"artif_image_scale{scale:.0f}.png"))
+
 	plot_w_r(radii, weights, weight_errors, output_dir, args.transition_radius_mm * 1e-3)
-	for value in [-8, -7, -6, -5, -4, -3]:
-		plot_fitted_image(i_fit, pixel_km, value, output_dir)
 
 
 def parse_args():
@@ -510,6 +522,9 @@ def parse_args():
 	parser.add_argument("--hst-path")
 	parser.add_argument("--simu-data-dir")
 	parser.add_argument("--day0-file")
+	parser.add_argument("--noise-reference-hst")
+	parser.add_argument("--noise-scale", type=float, default=1.0)
+	parser.add_argument("--noise-seed", type=int, default=0)
 	parser.add_argument("--remark", default="")
 	return parser.parse_args()
 

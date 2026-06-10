@@ -422,8 +422,8 @@ def plot_w_r(radius, weights, errors, output_dir, segments=[slice(None)]):
 
 def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	# configure file paths
-	HST_FILE = ("/Users/linfel/didymos/test_tail_extraction/day_64.44_powerlaw_artificial_synthetic/"
-	            "day_64.44_370-500_step1/I_fit.h5")
+	HST_FILE = ("/Users/linfel/didymos/test_tail_extraction/day_64.44_artificial_noise/"
+	            "day_64.44_370-500_step1/I_artif_scale1.h5")
 	
 	SIMU_DATA_DIR = ("/Users/linfel/didymos/"
 									 f"data_high_longterm_snapshot_data/{day_code}_interp")
@@ -431,9 +431,9 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 
 	DAY0_FILE = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	
-	ROI_FILE = f"/Users/linfel/didymos/test_tail_extraction/{day_code}/auto_mask/tail_mask_no_nucleus.npy"
+	ROI_FILE = f"/Users/linfel/didymos/test_tail_extraction/{day_code}/polygon_mask/tail_polygon_mask.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/test_tail_extraction/{day_code}/fitting_automask/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/test_tail_extraction/{day_code}/fitting_polymask_1/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -474,7 +474,7 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	fitting_scatterplot(I_fit, hst_data, OUTPUT_DIR)
 	vmin = [-8,-7,-6,-5,-4,-3]
 	for value in vmin:
-		plot_fitted_image(I_fit, pixel_km, value, OUTPUT_DIR)
+		plot_fitted_image(I_fit, pixel_km, value, os.path.join(OUTPUT_DIR, f"fitted_image_vmin{value}.png"))
 	#plot_w_r(radius, weights, errors, OUTPUT_DIR)
 
 def fit_different_regions():
