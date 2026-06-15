@@ -13,14 +13,13 @@ from astropy.io import fits
 from scipy.optimize import least_squares
 
 from coordinates import position_dict, day_hstfile_mapping, day_time_mapping, r_sky_north
-from divide_ejectacone import map_radial_particle_groups
 from render_synthetic import plot_fitted_image
 
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-HST_IMAGEPROCESS_DIR = os.path.normpath(os.path.join(HERE, "..", "hst_imageprocess"))
-if HST_IMAGEPROCESS_DIR not in sys.path:
-	sys.path.insert(0, HST_IMAGEPROCESS_DIR)
+#HERE = os.path.dirname(os.path.abspath(__file__))
+#HST_IMAGEPROCESS_DIR = os.path.normpath(os.path.join(HERE, "..", "hst_imageprocess"))
+#if HST_IMAGEPROCESS_DIR not in sys.path:
+#	sys.path.insert(0, HST_IMAGEPROCESS_DIR)
 
 
 
@@ -82,7 +81,7 @@ def process_hst(hst_file, day_code, output_dir, plot_or_not=True):
 	return hst_data, log10_hst, x_km, y_km, pixel_km
 
 
-def process_simu_intensity(simu_data_dir, run_numbers, x_km, y_km, ids_by_bin):
+def process_simu_intensity(simu_data_dir, run_numbers, x_km, y_km):
 	au = 1.495978707e11
 	pixel_arcsec = 0.04
 	pixel_fov = np.deg2rad(pixel_arcsec / 3600)
@@ -91,10 +90,8 @@ def process_simu_intensity(simu_data_dir, run_numbers, x_km, y_km, ids_by_bin):
 	yedges = y_km * 1e3
 
 	irrad_maps = []
-	d_away = []
 	rlist = []
 	np_list = []
-	blist = []
 
 	for run_idx in run_numbers:
 		file = os.path.join(simu_data_dir, f"{run_idx:03d}_snapshots.pkl")
@@ -131,48 +128,33 @@ def process_simu_intensity(simu_data_dir, run_numbers, x_km, y_km, ids_by_bin):
 		x_proj = r_dust @ l1
 		y_proj = r_dust @ l2
 
-		for bin_num, stored_ids in sorted(ids_by_bin.items()):
-			bin_mask = np.isin(p_t[4:, 0].astype(np.int64), stored_ids)
-			x_bin_dust = x_proj[bin_mask]
-			y_bin_dust = y_proj[bin_mask]
-			e_bin_radio = e_radio[bin_mask]
+		irrad_map, _, _ = np.histogram2d(
+			x_proj,
+			y_proj,
+			bins=[xedges, yedges],
+			weights=e_radio,
+			density=False,
+		)
+		irrad_map = irrad_map.T
 
-			irrad_map, _, _ = np.histogram2d(
-				x_bin_dust,
-				y_bin_dust,
-				bins=[xedges, yedges],
-				weights=e_bin_radio,
-				density=False,
-			)
-			irrad_map = irrad_map.T
+		e_filter = 2.7554e-8
+		irrad_map *= e_filter / e_vega / pixel_fov**2
 
-			e_filter = 2.7554e-8
-			irrad_map *= e_filter / e_vega / pixel_fov**2
+		irrad_maps.append(irrad_map)
+		rlist.append(radius_dust)
+		np_list.append(len(r_dust))
 
-			irrad_maps.append(irrad_map)
-			rlist.append(radius_dust)
-			np_list.append(len(x_bin_dust))
-			blist.append(bin_num)
-
-		dust_bary = np.mean(r_dust, axis=0)
-		distance_to_dsb = np.linalg.norm(dust_bary)
-		d_away.append(distance_to_dsb)
-
-	n_radial_groups = len(ids_by_bin)
-	distance_per_basis = np.repeat(np.array(d_away, dtype=float), n_radial_groups)
 	maps = np.stack(irrad_maps, axis=0)
 	return (
 		maps,
 		np.array(rlist, dtype=float),
-		distance_per_basis,
 		np.array(np_list, dtype=float),
-		np.array(blist, dtype=int),
 		xedges,
 		yedges,
 	)
 
 
-def pack_simu_results(maps, radii, distances, counts, radial_groups, xedges, yedges, day_code):
+def pack_simu_results(maps, radii, counts, xedges, yedges, day_code):
 	x_centers = (xedges[:-1] + xedges[1:]) / 2
 	y_centers = (yedges[:-1] + yedges[1:]) / 2
 
@@ -180,8 +162,6 @@ def pack_simu_results(maps, radii, distances, counts, radial_groups, xedges, yed
 		data_vars={
 			"irradiance": (["radius", "y", "x"], maps),
 			"particle_count": (["radius"], counts),
-			"center_distance": (["radius"], distances),
-			"radial_group": (["radius"], radial_groups),
 			"xedges": (["x_vertex"], xedges),
 			"yedges": (["y_vertex"], yedges),
 		},
@@ -193,7 +173,6 @@ def pack_simu_results(maps, radii, distances, counts, radial_groups, xedges, yed
 	)
 	ds.irradiance.attrs["units"] = "W m-2 um-1 sr-1"
 	ds.radius.attrs["units"] = "m"
-	ds.center_distance.attrs["units"] = "m"
 	ds.xedges.attrs["units"] = "m"
 	ds.yedges.attrs["units"] = "m"
 	ds.attrs["day_code"] = day_code
@@ -217,8 +196,8 @@ def make_piecewise_template(radii, kappa_small, kappa_large, transition_radius_m
 
 
 def learn_background_noise(reference_hst_path, target_shape, noise_scale=1.0, rng_seed=0, clip_sigma=3.0):
-	if noise_scale <= 0:
-		return np.zeros(target_shape, dtype=float)
+	if noise_scale < 0.0:
+		raise ValueError("noise_scale must >= 0.0")
 
 	with fits.open(reference_hst_path) as hdul:
 		reference_data = np.asarray(hdul[0].data, dtype=float)
@@ -242,7 +221,15 @@ def learn_background_noise(reference_hst_path, target_shape, noise_scale=1.0, rn
 
 	rng = np.random.default_rng(rng_seed)
 	sampled_noise = rng.choice(noise_samples, size=int(np.prod(target_shape)), replace=True).reshape(target_shape)
-	return noise_scale * (background_level + sampled_noise)
+
+	sampled_noise_mean = float(np.mean(sampled_noise))
+	sampled_noise_std = float(np.std(sampled_noise))
+	print(f"background_level: {background_level:.2e}")
+	print(f"sampled_noise_mean: {sampled_noise_mean:.2e}")
+	print(f"sampled_noise_std:  {sampled_noise_std:.2e}")
+
+	#return noise_scale * (background_level + sampled_noise)
+	return background_level + noise_scale * sampled_noise
 
 
 def apply_background_noise(i_fit, reference_hst_path, noise_scale=1.0, rng_seed=0, clip_sigma=3.0):
@@ -373,17 +360,15 @@ def load_array_from_h5(file_path, data_name):
 	return loaded_data
 
 
-def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir, day0_file):
+def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir):
 	default_hst = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
 	default_simu = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
-	default_day0 = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	default_roi = f"/Users/linfel/didymos/longterm_anal/{day_code}/clip_hst_NuclRm_1dmask.npy"
-	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artificial_noise"
+	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed____test"
 
 	return {
 		"hst_path": hst_path or default_hst,
 		"simu_data_dir": simu_data_dir or default_simu,
-		"day0_file": day0_file or default_day0,
 		"roi_path": roi_path or default_roi,
 		"output_root": output_root or default_output,
 	}
@@ -400,7 +385,6 @@ def run_constrained_fit(args):
 		roi_path=args.roi_path,
 		hst_path=args.hst_path,
 		simu_data_dir=args.simu_data_dir,
-		day0_file=args.day0_file,
 	)
 
 	run_numbers = range(args.start, args.stop + 1, args.step)
@@ -417,22 +401,18 @@ def run_constrained_fit(args):
 	)
 	hst_data, _, x_km, y_km, pixel_km = process_hst(paths["hst_path"], args.day_code, output_dir, True)
 
-	radial_groups = map_radial_particle_groups(paths["day0_file"])
-	maps_radius_first, radii, distances, particle_counts, radial_group_ids, xedges, yedges = process_simu_intensity(
+	maps_radius_first, radii, particle_counts, xedges, yedges = process_simu_intensity(
 		paths["simu_data_dir"],
 		run_numbers,
 		x_km,
 		y_km,
-		radial_groups,
 	)
 
 	if (0):  # save basis_map_ds or not
 		basis_map_ds = pack_simu_results(
 			maps=maps_radius_first,
 			radii=radii,
-			distances=distances,
 			counts=particle_counts,
-			radial_groups=radial_group_ids,
 			xedges=xedges,
 			yedges=yedges,
 			day_code=args.day_code,
@@ -466,13 +446,12 @@ def run_constrained_fit(args):
 				weights,
 				weight_errors,
 				particle_counts,
-				radial_group_ids,
 				template_weights,
 			]
 		).T,
 		fmt="%.8e",
 		delimiter=",",
-		header="radius,weights,errors,Np,radial_group,template_weight",
+		header="radius,weights,errors,Np,template_weight",
 		comments="",
 	)
 
@@ -490,8 +469,8 @@ def run_constrained_fit(args):
 		f.write(f"noise_scale={args.noise_scale:.8e}\n")
 		f.write(f"noise_seed={args.noise_seed}\n")
 
-
-	for scale in np.linspace(1, 5, 5) * args.noise_scale:
+	# Produce 5 different background noise levels
+	for scale in np.linspace(0.0, 5.0, 6) * args.noise_scale:
 		i_fit_noisy = apply_background_noise(
 			i_fit,
 			reference_hst_path=build_noise_reference_path(args.noise_reference_hst),
@@ -521,7 +500,6 @@ def parse_args():
 	parser.add_argument("--roi-path")
 	parser.add_argument("--hst-path")
 	parser.add_argument("--simu-data-dir")
-	parser.add_argument("--day0-file")
 	parser.add_argument("--noise-reference-hst")
 	parser.add_argument("--noise-scale", type=float, default=1.0)
 	parser.add_argument("--noise-seed", type=int, default=0)

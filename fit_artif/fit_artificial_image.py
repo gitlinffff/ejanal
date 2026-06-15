@@ -5,11 +5,13 @@ import os, pickle
 import h5py
 import numpy as np
 from scipy.optimize import least_squares
-import miepython as mie
+try:
+	import miepython as mie
+except ImportError:
+	mie = None
 import matplotlib.pyplot as plt
 from coordinates import position_dict, day_hstfile_mapping
 from render_synthetic import plot_fitted_image
-from divide_ejectacone import map_radial_particle_groups
 
 # ==================== h5 save and load file ========================
 def save_array_to_h5(file_path, data_name, data):
@@ -92,7 +94,7 @@ def load_h5_process(file_path, day_code, data_name, output_dir):
 
 	return loaded_data, log10_data, x_km, y_km, pixel_km
 
-def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
+def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 	# Parameters
 	m = 1.7 - 0.01j       # refractive index of particle
 	lambda0 = 555.6e-9    # wavelength in vacuum (m)
@@ -116,10 +118,8 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
 	yedges = y_km * 1e3
 
 	irrad_maps = []
-	d_away = [] # store distance of cloud of particles to DSB
 	rlist = []
 	Np_list = []
-	blist = []
 
 	# process every dataset
 	for run_idx in RUN_NUMBERS:
@@ -173,45 +173,32 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, ids_by_bin):
 		l2 = l2 / np.linalg.norm(l2)
 
 		# create an array to record coordinates of particles projected onto the plane
-		x_proj = np.dot(r_dust, l1)    # x coordinate
-		y_proj = np.dot(r_dust, l2)    # y coordinate
+		x_proj = r_dust @ l1    # x coordinate
+		y_proj = r_dust @ l2    # y coordinate
 
-		# ===== Loop over each radial binned group to create 2D irradiance map ====
-		for bin_num, stored_ids in sorted(ids_by_bin.items()):
-			bin_mask = np.isin(p_t[4:, 0].astype(np.int64), stored_ids)
-			x_bin_dust = x_proj[bin_mask]; y_bin_dust = y_proj[bin_mask]
-			E_bin_radio = E_radio[bin_mask]
+		# 2D irradiance map on the projected view plane
+		irrad_map, _, _ = np.histogram2d(  # irradiance of each pixel (W m-2 um-1)
+			x_proj,        # x coordinate
+			y_proj,        # y coordinate
+			bins=[xedges, yedges],
+			weights=E_radio,
+			density=False  # Set True if you want normalized density
+		)
+		irrad_map = irrad_map.T
 
-			# 2D irradiance map on the projected view plane
-			irrad_map, _, _ = np.histogram2d(  # irradiance of each pixel (W m-2 um-1)
-				x_bin_dust,        # x coordinate
-				y_bin_dust,        # y coordinate
-				bins=[xedges, yedges],
-				weights=E_bin_radio,
-				density=False  # Set True if you want normalized density
-			)
-			irrad_map = irrad_map.T
-
-			# Consider solid angle of pixel to align the unit as HST data
-			# and consider WFC3 F350LP filter
-			E_filter = 2.7554e-8  # W m-2 um-1
-			irrad_map *= (E_filter/E_vega / pixel_fov**2) # W m-2 um-1 sr-1
-			
-			irrad_maps.append(irrad_map)
-			rlist.append(radius_dust)
-			Np_list.append(len(x_bin_dust))
-			blist.append(bin_num)
-
-		# ================== Distance of cloud of dust to DSB ====================
-		dust_bary = np.mean(r_dust, axis=0)  # average position of the dust particles
-		distance_to_DSB = np.linalg.norm(dust_bary)
-
-		# record the results
-		d_away.append(distance_to_DSB)
+		# Consider solid angle of pixel to align the unit as HST data
+		# and consider WFC3 F350LP filter
+		E_filter = 2.7554e-8  # W m-2 um-1
+		irrad_map *= (E_filter/E_vega / pixel_fov**2) # W m-2 um-1 sr-1
+		
+		irrad_maps.append(irrad_map)
+		rlist.append(radius_dust)
+		assert len(r_dust) == len(x_proj), f"len(r_dust) must equal len(x_proj) ({len(x_proj)})"
+		Np_list.append(len(r_dust))
 
 	sim_stack = np.stack(irrad_maps, axis=-1)  # shape: (ny, nx, n_sizes)
 	
-	return sim_stack, np.array(rlist), np.array(d_away), np.array(Np_list), np.array(blist)
+	return sim_stack, np.array(rlist), np.array(Np_list)
 
 def residuals_logSpace(weights, I_models, I_obs):
 	I_fit = I_models @ weights
@@ -422,18 +409,16 @@ def plot_w_r(radius, weights, errors, output_dir, segments=[slice(None)]):
 
 def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	# configure file paths
-	HST_FILE = ("/Users/linfel/didymos/test_tail_extraction/day_64.44_artificial_noise/"
-	            "day_64.44_370-500_step1/I_artif_scale1.h5")
+	HST_FILE = ("/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed____test/"
+	            "day_64.44_370-500_step1/I_artif_scale0.h5")
 	
 	SIMU_DATA_DIR = ("/Users/linfel/didymos/"
 									 f"data_high_longterm_snapshot_data/{day_code}_interp")
 	RUN_NUMBERS = range(start, stop+1, step)
-
-	DAY0_FILE = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
 	
-	ROI_FILE = f"/Users/linfel/didymos/test_tail_extraction/{day_code}/polygon_mask/tail_polygon_mask.npy"
+	ROI_FILE = f"/Users/linfel/didymos/test_tail_extraction/{day_code}/mask_polyclip/tail_mask_polyclip.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/test_tail_extraction/{day_code}/fitting_polymask_1/{day_code}_{start}-{stop}"
+	OUTPUT_DIR=f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed____test/fits/{day_code}_{start}-{stop}"
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -442,11 +427,8 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	# process HST image (fake HST image)
 	hst_data, log10_hst, x_km, y_km, pixel_km = load_h5_process(HST_FILE, day_code, 'intensity', OUTPUT_DIR)
 
-	# get particle radial groups from day_0 data
-	rgs = map_radial_particle_groups(DAY0_FILE)
-
 	# calculate intensity from simulation results
-	sim_stack, radius, distance_away, Np , rgi= process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km, rgs)
+	sim_stack, radius, Np = process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km)
 	
 	# load the 1D flat ROI (Region of Interest)
 	roi_flat = np.load(ROI_FILE)
@@ -457,9 +439,9 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	
 	# save the data
 	np.savetxt(os.path.join(OUTPUT_DIR, 'w_r.csv'),
-	          np.array([radius, weights, errors, Np, rgi]).T,
+	          np.array([radius, weights, errors, Np]).T,
 						fmt='%.8e', delimiter=',',
-						header='radius,weights,errors,Np,radial_group',
+						header='radius,weights,errors,Np',
 						comments='')
 	save_array_to_h5(os.path.join(OUTPUT_DIR, 'I_fit.h5'), 'intensity', I_fit)
 	
@@ -534,8 +516,6 @@ def fit_different_regions():
 		plot_fitted_image(I_fit, pixel_km, subdir)
 		plot_w_r(radius, weights, errors, subdir)
 
-
-
 def constrain_mass(wdir):
 	# density of dust particle
 	rho = 3000  # kg/m3
@@ -552,15 +532,10 @@ def constrain_mass(wdir):
 	with open(os.path.join(wdir, "tot_mass.txt"), "a") as f:
 		f.write(f"Total mass:{tot_mass:.4e} kg\n")
 
-def batch_run1():
-	simple_run("day_11.86", start=260, stop=380, step=1, remark="step1")
-	simple_run("day_11.86", start=260, stop=430, step=1, remark="step1")
-	simple_run("day_11.86", start=260, stop=480, step=1, remark="step1")
-
-def batch_run2():
+def batch_run():
 	day_code = "day_64.44"
 	start = 370
-	stops = [480, 490, 500]
+	stops = [500]
 	steps = [8, 4, 2, 1]
 
 	for step in steps:
@@ -568,7 +543,6 @@ def batch_run2():
 			simple_run(day_code, start=start, stop=stop, step=step, remark=f"step{step}")
 
 if __name__ == "__main__":
-	batch_run2()
-	#test_radial()
+	batch_run()
 	#fit_different_regions()
 	#constrain_mass()
