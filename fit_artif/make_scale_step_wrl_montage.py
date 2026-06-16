@@ -119,7 +119,7 @@ if __name__ == "__main__":
 """
 python make_scale_step_wrl_montage.py FITS_OR_ROI_FOLDER \
   --steps 1 2 4 8 \
-  --tile-width 1000 \
-  --tile-height 780 \
+  --tile-width 1200 \
+  --tile-height 930 \
   --output-name wrl_scale_by_step_montage.png
 """

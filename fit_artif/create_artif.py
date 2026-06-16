@@ -469,7 +469,7 @@ def run_constrained_fit(args):
 		f.write(f"noise_scale={args.noise_scale:.8e}\n")
 		f.write(f"noise_seed={args.noise_seed}\n")
 
-	# Produce 5 different background noise levels
+	# Produce 6 different background noise levels
 	for scale in np.linspace(0.0, 5.0, 6) * args.noise_scale:
 		i_fit_noisy = apply_background_noise(
 			i_fit,

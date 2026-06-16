@@ -24,6 +24,8 @@ DELTA_BIC_THRESHOLD = 6.0        # require this BIC improvement before accepting
 SUMMARY_FILENAME = "w_r_fit_summary.csv"
 PLOT_FILENAME = "w_r.png"
 PLOT_FIX_YLIM = (1e-2, 1e3)      # fixed y limits. Set to 'None' if using automatic y limits
+TRUE_REFERENCE = "/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/day_64.44_370-500_step1/w_r.csv"
+# Set TRUE_REFERENCE = None to skip plotting the reference line.
 
 @dataclass
 class LineFit:
@@ -237,6 +239,35 @@ def add_radius_note(begin_radius, transition_text, end_radius):
     )
 
 
+def load_true_reference(path):
+    """Load reference radius/weight data for plotting, or return None when disabled."""
+    if path is None:
+        return None
+
+    if not os.path.exists(path):
+        print(f"Warning: TRUE_REFERENCE not found: {path}")
+        return None
+
+    df = pd.read_csv(path)
+    required = {"radius", "weights"}
+    missing = required - set(df.columns)
+    if missing:
+        print(f"Warning: TRUE_REFERENCE is missing columns: {sorted(missing)}")
+        return None
+
+    radius = df["radius"].to_numpy(dtype=float)
+    weights = df["weights"].to_numpy(dtype=float)
+    valid = np.isfinite(radius) & np.isfinite(weights) & (radius > 0.0) & (weights > 0.0)
+    if not np.any(valid):
+        print(f"Warning: TRUE_REFERENCE has no positive finite radius/weights: {path}")
+        return None
+
+    radius = radius[valid]
+    weights = weights[valid]
+    order = np.argsort(radius)
+    return radius[order], weights[order]
+
+
 def parse_subdir_metadata(wdir):
     sub_dir = os.path.basename(wdir)
     match = re.match(r"^day_(?P<day_number>\d+(?:\.\d+)?)_.+_step(?P<step_number>\d+)$", sub_dir)
@@ -348,6 +379,10 @@ def plot_w_r_auto(radius, weights, errors, wdir):
 	}
 
 	plt.figure(figsize=(8, 6))
+	true_reference = load_true_reference(TRUE_REFERENCE)
+	if true_reference is not None:
+		ref_radius, ref_weights = true_reference
+		plt.loglog(ref_radius, ref_weights, "b--", linewidth=1.5, alpha=0.65, zorder=9, label="True reference")
 
 	# Plot all valid data with error bars; invalid data are ignored because log axes cannot show them.
 	if np.any(valid):
@@ -370,7 +405,7 @@ def plot_w_r_auto(radius, weights, errors, wdir):
 	if np.any(rejected):
 		plt.loglog(radius[rejected], weights[rejected], "rx", ms=6, mew=1.5, label="Trimmed / outlier")
 
-	plt.loglog(radius[fit_mask], weights[fit_mask], "o", color="#289451", ms=4, label="Used in fit")
+	plt.loglog(radius[fit_mask], weights[fit_mask], "o", ms=4, color="#289451", alpha=0.75, label="Used in fit")
 
 	colors = ["#8c564b", "#ff7f0e"]
 	for i, (ss, fit) in enumerate(fit_choice.segments):
@@ -451,5 +486,5 @@ def process_base_dir(base_dir):
 
 if __name__ == "__main__":
 	for i in range(6):
-		BASE_DIR =f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/fits/polygon_mask/artif_scale{i}"
+		BASE_DIR=f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/fits/auto_mask/artif_scale{i}"
 		process_base_dir(BASE_DIR)
