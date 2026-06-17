@@ -17,6 +17,20 @@ import matplotlib.pyplot as plt
 from coordinates import position_dict, day_hstfile_mapping
 from render_synthetic import plot_fitted_image
 
+# -----------------------------
+# User-adjustable regularization
+# -----------------------------
+REGULARIZATION_MODE = "first_difference_log_weight"
+# Options:
+# None
+# "first_difference_log_weight"
+# "second_difference_log_weight"
+# "both"
+
+REG_LAMBDA_FIRST = 1e-3
+REG_LAMBDA_SECOND = 0.0
+REG_WEIGHT_FLOOR = 1e-30
+
 # ==================== h5 save and load file ========================
 def save_array_to_h5(file_path, data_name, data):
 	start_time = time.time()
@@ -242,15 +256,48 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 	
 	return sim_stack, np.array(rlist), np.array(Np_list)
 
-def residuals_logSpace(weights, I_models, I_obs):
+def log_weight_values(weights):
+	return np.log10(weights + REG_WEIGHT_FLOOR)
+
+def regularization_residuals(weights):
+	"""Return extra residual terms for log-weight smoothness regularization."""
+	if REGULARIZATION_MODE is None:
+		return np.array([], dtype=float)
+
+	u = log_weight_values(weights)
+	residuals = []
+
+	if REGULARIZATION_MODE in ["first_difference_log_weight", "both"]:
+		if REG_LAMBDA_FIRST > 0.0 and len(u) >= 2:
+			first_diff = u[1:] - u[:-1]
+			residuals.append(np.sqrt(REG_LAMBDA_FIRST) * first_diff)
+
+	if REGULARIZATION_MODE in ["second_difference_log_weight", "both"]:
+		if REG_LAMBDA_SECOND > 0.0 and len(u) >= 3:
+			second_diff = u[2:] - 2.0 * u[1:-1] + u[:-2]
+			residuals.append(np.sqrt(REG_LAMBDA_SECOND) * second_diff)
+
+	if not residuals:
+		return np.array([], dtype=float)
+
+	return np.concatenate(residuals)
+
+def data_residuals_logSpace(weights, I_models, I_obs):
 	I_fit = I_models @ weights
 	if np.any(~np.isfinite(I_fit)) or np.any(I_fit <= 0.0):
 		return np.full_like(I_obs, 1e30)
 	return np.log10(I_obs) - np.log10(I_fit)
 
-def residuals_linearSpace(weights, I_models, I_obs):
-	I_fit = I_models @ weights
-	return I_obs - I_fit
+def residuals_logSpace(weights, I_models, I_obs):
+	data_residuals = data_residuals_logSpace(weights, I_models, I_obs)
+	reg_residuals = regularization_residuals(weights)
+	if reg_residuals.size == 0:
+		return data_residuals
+	return np.concatenate([data_residuals, reg_residuals])
+
+#def residuals_linearSpace(weights, I_models, I_obs):
+#	I_fit = I_models @ weights
+#	return I_obs - I_fit
 
 def prepare_log_fit_inputs(simu, obsr, roi_mask_1d, positive_floor=1e-20):
 	"""Keep only finite, positive observation pixels inside ROI for log-space fitting."""
@@ -320,25 +367,28 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 	final_weights = result.x
 
 	# --- CALCULATE ERROR BARS (UNCERTAINTIES) ---
-	# Use only free/nonzero parameters for the covariance estimate.
-	J = result.jac  # Jacobian
-	r = result.fun  # residuals
-	m = fit_input_Y_filtered.size
+	# Use only the data-residual Jacobian rows for the covariance estimate.
+	J_total = result.jac  # data residual rows followed by optional regularization residual rows
+	r_total = result.fun
+	m_data = fit_input_Y_filtered.size
+	J_data = J_total[:m_data, :]
+	r_data = r_total[:m_data]
+	n_reg = max(0, len(r_total) - m_data)
 	active_tol = 1e-12
 	free_mask = final_weights > active_tol
 	n_free = np.count_nonzero(free_mask)
-	dof = m - n_free
+	dof = m_data - n_free
 	weight_errors = np.full_like(final_weights, np.nan)
 
 	if n_free > 0 and dof > 0:
-		J_free = J[:, free_mask]
-		r_variance = np.sum(r**2) / dof
+		J_data_free = J_data[:, free_mask]
+		r_variance = np.sum(r_data**2) / dof
 		try:
-			C_free = r_variance * np.linalg.pinv(J_free.T @ J_free)
+			C_free = r_variance * np.linalg.pinv(J_data_free.T @ J_data_free)
 			weight_errors[free_mask] = np.sqrt(np.diag(C_free))
 			print(f"dof={dof}, n_free={n_free}, r_variance={r_variance:.4e}", flush=True)
 		except np.linalg.LinAlgError:
-			print("Warning: Cannot calculate covariance matrix. J^T J is singular.", flush=True)
+			print("Warning: Cannot calculate covariance matrix. J_data^T J_data is singular.", flush=True)
 	else:
 		print("Warning: Cannot estimate covariance; no free weights or non-positive dof.", flush=True)
 
@@ -356,6 +406,13 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 		"n_free": int(n_free),
 		"dof": int(dof),
 		"r_variance": float(r_variance) if n_free > 0 and dof > 0 else np.nan,
+		"regularization_mode": REGULARIZATION_MODE,
+		"lambda_first": REG_LAMBDA_FIRST,
+		"lambda_second": REG_LAMBDA_SECOND,
+		"weight_floor": REG_WEIGHT_FLOOR,
+		"n_data_residuals": int(m_data),
+		"n_regularization_residuals": int(n_reg),
+		"errors_use_data_jacobian_only": True,
 	}
 	return final_weights, weight_errors, I_fit, fit_info
 
@@ -421,7 +478,7 @@ def fitting_scatterplot(I_fit, obsr, output_dir, roi_flat=None):
 	plt.legend(loc="lower right")
 	plt.grid(True, linestyle='--', alpha=0.3)
 
-	plt.savefig(os.path.join(output_dir,'modelfit_scatterplot_.png'), dpi=300, bbox_inches='tight')
+	plt.savefig(os.path.join(output_dir,'modelfit_scatterplot.png'), dpi=300, bbox_inches='tight')
 	#plt.show()
 	plt.close()
 
@@ -537,6 +594,16 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		f"n_free: {fit_info['n_free']}",
 		f"dof: {fit_info['dof']}",
 		f"r_variance: {fit_info['r_variance']:.8e}",
+		"",
+		"Regularization",
+		"--------------",
+		f"regularization_mode: {fit_info['regularization_mode']}",
+		f"lambda_first: {fit_info['lambda_first']:.8e}",
+		f"lambda_second: {fit_info['lambda_second']:.8e}",
+		f"weight_floor: {fit_info['weight_floor']:.8e}",
+		f"n_data_residuals: {fit_info['n_data_residuals']}",
+		f"n_regularization_residuals: {fit_info['n_regularization_residuals']}",
+		f"errors_use_data_jacobian_only: {fit_info['errors_use_data_jacobian_only']}",
 		"",
 		"Outputs",
 		"-------",
