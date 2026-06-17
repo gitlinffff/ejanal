@@ -2,25 +2,19 @@ import argparse
 import datetime
 import os
 import pickle
-import sys
 import time
 
 import h5py
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import xarray as xr
+import pandas as pd
 from astropy.io import fits
 from scipy.optimize import least_squares
 
-from coordinates import position_dict, day_hstfile_mapping, day_time_mapping, r_sky_north
+from coordinates import position_dict, day_hstfile_mapping, r_sky_north
 from render_synthetic import plot_fitted_image
-
-
-#HERE = os.path.dirname(os.path.abspath(__file__))
-#HST_IMAGEPROCESS_DIR = os.path.normpath(os.path.join(HERE, "..", "hst_imageprocess"))
-#if HST_IMAGEPROCESS_DIR not in sys.path:
-#	sys.path.insert(0, HST_IMAGEPROCESS_DIR)
-
 
 
 def process_hst(hst_file, day_code, output_dir, plot_or_not=True):
@@ -149,36 +143,7 @@ def process_simu_intensity(simu_data_dir, run_numbers, x_km, y_km):
 		maps,
 		np.array(rlist, dtype=float),
 		np.array(np_list, dtype=float),
-		xedges,
-		yedges,
 	)
-
-
-def pack_simu_results(maps, radii, counts, xedges, yedges, day_code):
-	x_centers = (xedges[:-1] + xedges[1:]) / 2
-	y_centers = (yedges[:-1] + yedges[1:]) / 2
-
-	ds = xr.Dataset(
-		data_vars={
-			"irradiance": (["radius", "y", "x"], maps),
-			"particle_count": (["radius"], counts),
-			"xedges": (["x_vertex"], xedges),
-			"yedges": (["y_vertex"], yedges),
-		},
-		coords={
-			"radius": radii,
-			"x": x_centers,
-			"y": y_centers,
-		},
-	)
-	ds.irradiance.attrs["units"] = "W m-2 um-1 sr-1"
-	ds.radius.attrs["units"] = "m"
-	ds.xedges.attrs["units"] = "m"
-	ds.yedges.attrs["units"] = "m"
-	ds.attrs["day_code"] = day_code
-	ds.attrs["time_snapshot_str"] = day_time_mapping[day_code]
-	ds.attrs["date_created"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-	return ds
 
 
 def make_piecewise_template(radii, kappa_small, kappa_large, transition_radius_m):
@@ -195,10 +160,39 @@ def make_piecewise_template(radii, kappa_small, kappa_large, transition_radius_m
 	return template
 
 
-def learn_background_noise(reference_hst_path, target_shape, noise_scale=1.0, rng_seed=0, clip_sigma=3.0):
-	if noise_scale < 0.0:
-		raise ValueError("noise_scale must >= 0.0")
+def summarize_array(data, prefix):
+	finite = data[np.isfinite(data)]
+	negative_pixels = int((np.isfinite(data) & (data < 0.0)).sum())
+	row = {
+		f"{prefix}_total_pixels": int(data.size),
+		f"{prefix}_finite_pixels": int(finite.size),
+		f"{prefix}_nan_pixels": int(np.isnan(data).sum()),
+		f"{prefix}_posinf_pixels": int(np.isposinf(data).sum()),
+		f"{prefix}_neginf_pixels": int(np.isneginf(data).sum()),
+		f"{prefix}_negative_pixels": negative_pixels,
+		f"{prefix}_negative_fraction": negative_pixels / data.size if data.size else np.nan,
+	}
+	if finite.size == 0:
+		row.update({
+			f"{prefix}_min": np.nan,
+			f"{prefix}_max": np.nan,
+			f"{prefix}_mean": np.nan,
+			f"{prefix}_median": np.nan,
+			f"{prefix}_std": np.nan,
+		})
+	else:
+		row.update({
+			f"{prefix}_min": float(np.min(finite)),
+			f"{prefix}_max": float(np.max(finite)),
+			f"{prefix}_mean": float(np.mean(finite)),
+			f"{prefix}_median": float(np.median(finite)),
+			f"{prefix}_std": float(np.std(finite)),
+		})
+	return row
 
+
+def extract_background_noise(reference_hst_path, clip_sigma=3.0):
+	"""Estimate background level robustly and return centered noise samples."""
 	with fits.open(reference_hst_path) as hdul:
 		reference_data = np.asarray(hdul[0].data, dtype=float)
 
@@ -208,39 +202,98 @@ def learn_background_noise(reference_hst_path, target_shape, noise_scale=1.0, rn
 
 	background_level = float(np.median(finite_data))
 	mad = float(np.median(np.abs(finite_data - background_level)))
-	robust_sigma = 1.4826 * mad
-	if robust_sigma == 0:
-		noise_samples = finite_data - background_level
+	robust_sigma = float(1.4826 * mad)
+	if robust_sigma == 0.0:
+		background_mask = np.isfinite(reference_data)
 	else:
-		background_mask = np.abs(reference_data - background_level) <= clip_sigma * robust_sigma
-		noise_samples = reference_data[background_mask] - background_level
+		background_mask = np.isfinite(reference_data) & (np.abs(reference_data - background_level) <= clip_sigma * robust_sigma)
 
+	noise_samples = reference_data[background_mask] - background_level
 	noise_samples = noise_samples[np.isfinite(noise_samples)]
 	if noise_samples.size == 0:
 		raise ValueError(f"Unable to extract background-noise samples from {reference_hst_path}")
 
+	stats = {
+		"background_level": background_level,
+		"mad": mad,
+		"robust_sigma": robust_sigma,
+		"clip_sigma": float(clip_sigma),
+		"background_region_pixels": int(background_mask.sum()),
+		"noise_sample_mean": float(np.mean(noise_samples)),
+		"noise_sample_std": float(np.std(noise_samples)),
+		"noise_sample_min": float(np.min(noise_samples)),
+		"noise_sample_max": float(np.max(noise_samples)),
+	}
+	stats.update(summarize_array(reference_data, "noise_reference_hst"))
+	return stats, noise_samples
+
+
+def make_background_noise_map(noise_samples, background_level, target_shape, noise_scale=1.0, rng_seed=0):
+	if noise_scale < 0.0:
+		raise ValueError("noise_scale must >= 0.0")
 	rng = np.random.default_rng(rng_seed)
 	sampled_noise = rng.choice(noise_samples, size=int(np.prod(target_shape)), replace=True).reshape(target_shape)
-
-	sampled_noise_mean = float(np.mean(sampled_noise))
-	sampled_noise_std = float(np.std(sampled_noise))
-	print(f"background_level: {background_level:.2e}")
-	print(f"sampled_noise_mean: {sampled_noise_mean:.2e}")
-	print(f"sampled_noise_std:  {sampled_noise_std:.2e}")
-
-	#return noise_scale * (background_level + sampled_noise)
 	return background_level + noise_scale * sampled_noise
 
 
-def apply_background_noise(i_fit, reference_hst_path, noise_scale=1.0, rng_seed=0, clip_sigma=3.0):
-	noise_map = learn_background_noise(
-		reference_hst_path=reference_hst_path,
-		target_shape=i_fit.shape,
-		noise_scale=noise_scale,
-		rng_seed=rng_seed,
-		clip_sigma=clip_sigma,
-	)
-	return i_fit + noise_map
+def write_artificial_summary(output_dir, input_summary, image_rows):
+	summary_csv = os.path.join(output_dir, "artificial_image_noise_summary.csv")
+	pd.DataFrame(image_rows).to_csv(summary_csv, index=False)
+
+	summary_txt = os.path.join(output_dir, "fit_summary.txt")
+	with open(summary_txt, "w", encoding="ascii") as f:
+		f.write("Input parameters and paths\n")
+		for key, value in input_summary.items():
+			f.write(f"{key}={value}\n")
+
+		f.write("\nFinal artificial image noise levels\n")
+		for row in image_rows:
+			f.write(
+				"scale_label={scale_label} "
+				"noise_multiplier={noise_multiplier:.8e} "
+				"requested_noise_scale={requested_noise_scale:.8e} "
+				"expected_noise_std={expected_noise_std:.8e} "
+				"applied_background_mean={applied_background_mean:.8e} "
+				"applied_noise_std={applied_noise_std:.8e} "
+				"image_mean={image_mean:.8e} "
+				"image_std={image_std:.8e} "
+				"image_negative_pixels={image_negative_pixels} "
+				"image_negative_fraction={image_negative_fraction:.8e}\n".format(**row)
+			)
+
+	return summary_csv, summary_txt
+
+
+def build_input_summary(args, paths, run_label, output_dir, scale, scale_error, hst_data, radii, particle_counts, background_stats):
+	summary = {
+		"created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+		"day_code": args.day_code,
+		"start": args.start,
+		"stop": args.stop,
+		"step": args.step,
+		"run_label": run_label,
+		"output_dir": output_dir,
+		"hst_path": paths["hst_path"],
+		"simu_data_dir": paths["simu_data_dir"],
+		"roi_path": paths["roi_path"],
+		"kappa_small": args.kappa_small,
+		"kappa_large": args.kappa_large,
+		"transition_radius_mm": args.transition_radius_mm,
+		"fit_scale": f"{scale:.8e}",
+		"fit_scale_error": f"{scale_error:.8e}",
+		"noise_reference_hst": build_noise_reference_path(args.noise_reference_hst),
+		"noise_scale_argument": f"{args.noise_scale:.8e}",
+		"noise_seed": args.noise_seed,
+		"noise_clip_sigma": args.noise_clip_sigma,
+		"n_radii": len(radii),
+		"radius_min_m": f"{np.min(radii):.8e}",
+		"radius_max_m": f"{np.max(radii):.8e}",
+		"particle_count_sum": f"{np.sum(particle_counts):.8e}",
+	}
+	summary.update(summarize_array(hst_data, "input_hst"))
+	for key, value in background_stats.items():
+		summary[f"background_{key}"] = value
+	return summary
 
 
 def residuals(scale, i_models, i_obs, template_weights):
@@ -312,8 +365,6 @@ def fit_weight(simu, obsr, polygon_mask_1d, template_weights):
 	return best_scale, scale_error, final_weights, weight_errors, i_fit
 
 
-
-
 def plot_w_r(radius, weights, errors, output_dir, transition_radius_m):
 	plt.figure(figsize=(8, 6))
 	plt.errorbar(
@@ -351,20 +402,11 @@ def save_array_to_h5(file_path, data_name, data):
 	print(f"{file_path} Save successful in {end_time - start_time:.4f} seconds.", flush=True)
 
 
-def load_array_from_h5(file_path, data_name):
-	start_time = time.time()
-	with h5py.File(file_path, "r") as f:
-		loaded_data = f[data_name][:]
-	end_time = time.time()
-	print(f"Load h5 successful in {end_time - start_time:.4f} seconds.", flush=True)
-	return loaded_data
-
-
 def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir):
 	default_hst = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
 	default_simu = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	default_roi = f"/Users/linfel/didymos/longterm_anal/{day_code}/clip_hst_NuclRm_1dmask.npy"
-	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed____test"
+	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed_2"
 
 	return {
 		"hst_path": hst_path or default_hst,
@@ -401,25 +443,12 @@ def run_constrained_fit(args):
 	)
 	hst_data, _, x_km, y_km, pixel_km = process_hst(paths["hst_path"], args.day_code, output_dir, True)
 
-	maps_radius_first, radii, particle_counts, xedges, yedges = process_simu_intensity(
+	maps_radius_first, radii, particle_counts = process_simu_intensity(
 		paths["simu_data_dir"],
 		run_numbers,
 		x_km,
 		y_km,
 	)
-
-	if (0):  # save basis_map_ds or not
-		basis_map_ds = pack_simu_results(
-			maps=maps_radius_first,
-			radii=radii,
-			counts=particle_counts,
-			xedges=xedges,
-			yedges=yedges,
-			day_code=args.day_code,
-		)
-		basis_map_path = os.path.join(output_dir, f"basis_maps_{args.day_code}_{args.start}_{args.stop}.nc")
-		basis_map_ds.to_netcdf(basis_map_path, format="NETCDF4")
-		print(f"Saved basis maps to {basis_map_path}", flush=True)
 
 	roi_flat = np.load(paths["roi_path"])
 	print(f"ROI file: {paths['roi_path']}", flush=True)
@@ -455,32 +484,69 @@ def run_constrained_fit(args):
 		comments="",
 	)
 
-	with open(os.path.join(output_dir, "fit_summary.txt"), "w", encoding="ascii") as f:
-		f.write(f"day_code={args.day_code}\n")
-		f.write(f"start={args.start}\n")
-		f.write(f"stop={args.stop}\n")
-		f.write(f"step={args.step}\n")
-		f.write(f"kappa_small={args.kappa_small}\n")
-		f.write(f"kappa_large={args.kappa_large}\n")
-		f.write(f"transition_radius_mm={args.transition_radius_mm}\n")
-		f.write(f"scale={scale:.8e}\n")
-		f.write(f"scale_error={scale_error:.8e}\n")
-		f.write(f"noise_reference_hst={build_noise_reference_path(args.noise_reference_hst)}\n")
-		f.write(f"noise_scale={args.noise_scale:.8e}\n")
-		f.write(f"noise_seed={args.noise_seed}\n")
+	noise_reference_hst = build_noise_reference_path(args.noise_reference_hst)
+	background_stats, noise_samples = extract_background_noise(noise_reference_hst, args.noise_clip_sigma)
+	input_summary = build_input_summary(
+		args=args,
+		paths=paths,
+		run_label=run_label,
+		output_dir=output_dir,
+		scale=scale,
+		scale_error=scale_error,
+		hst_data=hst_data,
+		radii=radii,
+		particle_counts=particle_counts,
+		background_stats=background_stats,
+	)
 
 	# Produce 6 different background noise levels
-	for scale in np.linspace(0.0, 5.0, 6) * args.noise_scale:
-		i_fit_noisy = apply_background_noise(
-			i_fit,
-			reference_hst_path=build_noise_reference_path(args.noise_reference_hst),
-			noise_scale=scale,
+	image_summary_rows = []
+	for scale_idx, noise_multiplier in enumerate(np.linspace(0.0, 5.0, 6)):
+		noise_scale = noise_multiplier * args.noise_scale
+		noise_map = make_background_noise_map(
+			noise_samples=noise_samples,
+			background_level=background_stats["background_level"],
+			target_shape=i_fit.shape,
+			noise_scale=noise_scale,
 			rng_seed=args.noise_seed,
 		)
+		i_fit_noisy = i_fit + noise_map
+		scale_label = f"scale{scale_idx}"
 
-		save_array_to_h5(os.path.join(output_dir, f"I_artif_scale{scale:.0f}.h5"), "intensity", i_fit_noisy)
-		plot_fitted_image(i_fit_noisy, pixel_km, -8,
-		                  os.path.join(output_dir, f"artif_image_scale{scale:.0f}.png"))
+		save_array_to_h5(os.path.join(output_dir, f"I_artif_{scale_label}.h5"), "intensity", i_fit_noisy)
+		plot_fitted_image(
+			i_fit_noisy,
+			pixel_km,
+			-8,
+			os.path.join(output_dir, f"artif_image_{scale_label}.png"),
+		)
+
+		applied_noise = noise_map - background_stats["background_level"]
+		row = {
+			"scale_label": scale_label,
+			"noise_multiplier": float(noise_multiplier),
+			"noise_scale_argument": float(args.noise_scale),
+			"requested_noise_scale": float(noise_scale),
+			"reference_background_level": background_stats["background_level"],
+			"reference_noise_sample_mean": background_stats["noise_sample_mean"],
+			"reference_noise_sample_std": background_stats["noise_sample_std"],
+			"reference_robust_sigma": background_stats["robust_sigma"],
+			"expected_noise_std": float(noise_scale * background_stats["noise_sample_std"]),
+			"background_level": background_stats["background_level"],
+			"applied_background_mean": float(np.mean(noise_map)),
+			"applied_background_median": float(np.median(noise_map)),
+			"applied_background_std": float(np.std(noise_map)),
+			"applied_noise_mean": float(np.mean(applied_noise)),
+			"applied_noise_std": float(np.std(applied_noise)),
+			"applied_noise_min": float(np.min(applied_noise)),
+			"applied_noise_max": float(np.max(applied_noise)),
+		}
+		row.update(summarize_array(i_fit_noisy, "image"))
+		image_summary_rows.append(row)
+
+	summary_csv, summary_txt = write_artificial_summary(output_dir, input_summary, image_summary_rows)
+	print(f"Artificial image noise summary CSV: {summary_csv}", flush=True)
+	print(f"Fit summary TXT: {summary_txt}", flush=True)
 
 	plot_w_r(radii, weights, weight_errors, output_dir, args.transition_radius_mm * 1e-3)
 
@@ -503,6 +569,7 @@ def parse_args():
 	parser.add_argument("--noise-reference-hst")
 	parser.add_argument("--noise-scale", type=float, default=1.0)
 	parser.add_argument("--noise-seed", type=int, default=0)
+	parser.add_argument("--noise-clip-sigma", type=float, default=3.0)
 	parser.add_argument("--remark", default="")
 	return parser.parse_args()
 

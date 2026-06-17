@@ -5,10 +5,13 @@ import os, pickle
 import h5py
 import numpy as np
 from scipy.optimize import least_squares
+from astropy.io import fits
 try:
 	import miepython as mie
 except ImportError:
 	mie = None
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from coordinates import position_dict, day_hstfile_mapping
 from render_synthetic import plot_fitted_image
@@ -42,17 +45,24 @@ def load_array_from_h5(file_path, data_name):
 	return loaded_data
 # ==================================================================
 
-def load_h5_process(file_path, day_code, data_name, output_dir):
-	with h5py.File(file_path, 'r') as f:
-		# Access the dataset by its name
-		dset = f[data_name]
-		# Read the entire dataset into a NumPy array in memory
-		loaded_data = dset[:]
-
-	# clean data, set background to 1e-20, and logarithmic brightness scale
-	loaded_data[loaded_data < 0] = 0
-	loaded_data[np.isnan(loaded_data)] = 0
-	log10_data = np.log10(loaded_data + 1e-20)
+def load_observation_image(file_path, day_code, data_name, output_dir):
+	"""Load either a FITS HST image or an H5 artificial image and plot it in log scale."""
+	ext = os.path.splitext(file_path)[1].lower()
+	header = {}
+	if ext in [".fits", ".fit", ".fts"]:
+		image_kind = "hst"
+		with fits.open(file_path) as hdul:
+			loaded_data = np.asarray(hdul[0].data, dtype=float)
+			header = hdul[0].header
+	elif ext in [".h5", ".hdf5"]:
+		image_kind = "artificial"
+		with h5py.File(file_path, 'r') as f:
+			# Access the dataset by its name
+			dset = f[data_name]
+			# Read the entire dataset into a NumPy array in memory
+			loaded_data = np.asarray(dset[:], dtype=float)
+	else:
+		raise ValueError(f"Unsupported image file extension: {file_path}")
 
 	# Calculate target distance
 	r_Didy_sys_bary = position_dict['Didy_sys_bary'][day_code] # Sun Body Center frame
@@ -74,13 +84,18 @@ def load_h5_process(file_path, day_code, data_name, output_dir):
 	X, Y = np.meshgrid(x_km, y_km)   # km
 
 	# Plot HST observation
+	plot_data = np.full_like(loaded_data, 1e-20, dtype=float)
+	positive = np.isfinite(loaded_data) & (loaded_data > 0.0)
+	plot_data[positive] = loaded_data[positive]
+	log10_data = np.log10(plot_data)
+	orientat = header.get('ORIENTAT', 'N/A') if header else 'N/A'
+	utc_mid = header.get('UTC-MID', 'N/A') if header else 'N/A'
 	plt.figure(figsize=(8, 8))
 	pc = plt.pcolormesh(X, Y, log10_data, cmap='cividis', shading='auto', vmin=-8, vmax=-2)#np.nanmax(log10_data))
-
 	
 	plt.xlabel('X Distance (km)')
 	plt.ylabel('Y Distance (km)')
-	plt.title(f'h5 data {nx}*{ny} pixel: {pixel_km:.1f}km')
+	plt.title(f'{os.path.basename(file_path)}\n{nx}*{ny} pixel: {pixel_km:.1f}km, UTC-MID: {utc_mid}')
 	plt.grid(True, linestyle='--', linewidth=0.1, color='red', alpha=0.7)
 	plt.gca().set_aspect('equal', adjustable='box')
 
@@ -88,11 +103,12 @@ def load_h5_process(file_path, day_code, data_name, output_dir):
 	cbar.set_label(r'$\log_{10}$(Brightness) [$W m^{-2} \mu m^{-1} sr^{-1}$]')
 
 	plt.tight_layout()
-	plt.savefig(os.path.join(output_dir, f'Artificial_synthetic_{day_code}.png'), dpi=300, bbox_inches='tight', pad_inches=0.1)
+	plt.savefig(os.path.join(output_dir, f'{image_kind}_image_{day_code}.png'), dpi=300, bbox_inches='tight', pad_inches=0.1)
 	#plt.show()
 	plt.close()
 
-	return loaded_data, log10_data, x_km, y_km, pixel_km
+	print(f"Image metadata:\n orientation: {orientat}\n time: {utc_mid}", flush=True)
+	return loaded_data, x_km, y_km, pixel_km
 
 def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 	# Parameters
@@ -202,31 +218,44 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 
 def residuals_logSpace(weights, I_models, I_obs):
 	I_fit = I_models @ weights
-	epsilon = 1e-20
-	return np.log10(I_obs + epsilon) - np.log10(I_fit + epsilon)
+	if np.any(~np.isfinite(I_fit)) or np.any(I_fit <= 0.0):
+		return np.full_like(I_obs, 1e30)
+	return np.log10(I_obs) - np.log10(I_fit)
 
 def residuals_linearSpace(weights, I_models, I_obs):
 	I_fit = I_models @ weights
 	return I_obs - I_fit
 
-def fit_weight(simu, obsr, polygon_mask_1d):
-	# set fitting input X and Y
+def prepare_log_fit_inputs(simu, obsr, roi_mask_1d, positive_floor=1e-20):
+	"""Keep only finite, positive observation pixels inside ROI for log-space fitting."""
 	N_basis = np.shape(simu)[-1]
 	fit_input_X = simu.reshape(-1, N_basis)  # shape: (ny*nx, N_basis)
 	fit_input_Y = obsr.flatten()             # shape: (ny*nx)
 
-	# create a mask of HST meaningful signal (pixels of background signal 1e-20 are not used for fitting)
-	meaningful_signal_mask = np.log10(fit_input_Y + 1e-20) > -20.0
+	finite_obs = np.isfinite(fit_input_Y)
+	positive_obs = fit_input_Y > positive_floor
+	finite_basis = np.all(np.isfinite(fit_input_X), axis=1)
+	model_supported = np.sum(fit_input_X, axis=1) > 0.0
+	valid_mask = finite_obs & positive_obs & finite_basis & model_supported
 
-	if polygon_mask_1d.shape != meaningful_signal_mask.shape:
-		print("Error: Polygon mask shape mismatch. Using only meaningful signal mask.")
-		combined_mask = meaningful_signal_mask
+	if roi_mask_1d.shape != valid_mask.shape:
+		print("Error: ROI mask shape mismatch. Using only finite positive observation mask.")
+		combined_mask = valid_mask
 	else:
-		combined_mask = meaningful_signal_mask & polygon_mask_1d
+		combined_mask = valid_mask & roi_mask_1d
 
-	# get the meaningful pixels from the HST data and simulated data using the mask
-	fit_input_Y_filtered = fit_input_Y[combined_mask]
-	fit_input_X_filtered = fit_input_X[combined_mask, :]
+	return fit_input_X, fit_input_Y, fit_input_X[combined_mask, :], fit_input_Y[combined_mask], combined_mask
+
+def fit_weight(simu, obsr, polygon_mask_1d):
+	# set fitting input X and Y, then keep finite positive observation pixels inside ROI
+	fit_input_X, fit_input_Y, fit_input_X_filtered, fit_input_Y_filtered, combined_mask = prepare_log_fit_inputs(
+		simu,
+		obsr,
+		polygon_mask_1d,
+	)
+	N_basis = np.shape(simu)[-1]
+	if fit_input_Y_filtered.size == 0:
+		raise ValueError("No valid finite positive ROI pixels are available for log-space fitting.")
 
 	# --- min/max values ---
 	sim_min = np.min(fit_input_X_filtered)
@@ -265,40 +294,45 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 	final_weights = result.x
 
 	# --- CALCULATE ERROR BARS (UNCERTAINTIES) ---
-
-	# 1. Extract the Jacobian (J) and the residuals (r)
-	J = result.jac
-	r = result.fun
-
-	# 2. Define m (data points) and n (parameters)
+	# Use only free/nonzero parameters for the covariance estimate.
+	J = result.jac  # Jacobian
+	r = result.fun  # residuals
 	m = fit_input_Y_filtered.size
-	n = initial_weights.size
+	active_tol = 1e-12
+	free_mask = final_weights > active_tol
+	n_free = np.count_nonzero(free_mask)
+	dof = m - n_free
+	weight_errors = np.full_like(final_weights, np.nan)
 
-	# Degrees of freedom
-	dof = m - n
-
-	# 3. Calculate the estimated variance of the residuals (sigma_r^2)
-	# The residuals 'r' are in log10 space, so this is the variance of the log_diff.
-	r_variance = np.sum(r**2) / dof
-
-	# 4. Calculate the approximated Covariance Matrix (C)
-	try:
-		J_T_J_inv = np.linalg.pinv(J.T @ J)
-		C = r_variance * J_T_J_inv
-		weight_errors = np.sqrt(np.diag(C))    
-	except np.linalg.LinAlgError:
-		# Handle case where the matrix is singular (no unique inverse)
-		print("Warning: Cannot calculate covariance matrix. J^T J is singular.", flush=True)
-		weight_errors = np.full_like(final_weights, np.nan)
+	if n_free > 0 and dof > 0:
+		J_free = J[:, free_mask]
+		r_variance = np.sum(r**2) / dof
+		try:
+			C_free = r_variance * np.linalg.pinv(J_free.T @ J_free)
+			weight_errors[free_mask] = np.sqrt(np.diag(C_free))
+			print(f"dof={dof}, n_free={n_free}, r_variance={r_variance:.4e}", flush=True)
+		except np.linalg.LinAlgError:
+			print("Warning: Cannot calculate covariance matrix. J^T J is singular.", flush=True)
+	else:
+		print("Warning: Cannot estimate covariance; no free weights or non-positive dof.", flush=True)
 
 	# Calculate final results
 	I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
 
 	return final_weights, weight_errors, I_fit
 
-def fitting_scatterplot(I_fit, obsr, output_dir):
-	x_data = np.log10(I_fit.flatten() + 1e-20)
-	y_data = np.log10(obsr.flatten() + 1e-20)
+def fitting_scatterplot(I_fit, obsr, output_dir, roi_flat=None):
+	x_raw = I_fit.flatten()
+	y_raw = obsr.flatten()
+	mask = np.isfinite(x_raw) & np.isfinite(y_raw) & (x_raw > 0.0) & (y_raw > 0.0)
+	if roi_flat is not None and roi_flat.shape == mask.shape:
+		mask &= roi_flat
+
+	x_data = np.log10(x_raw[mask])
+	y_data = np.log10(y_raw[mask])
+	if x_data.size == 0:
+		print("Warning: no finite positive pixels available for fit scatter plot.", flush=True)
+		return
 
 	# Find the combined min and max for both axes
 	min_val = min(np.min(x_data), np.min(y_data))
@@ -407,25 +441,25 @@ def plot_w_r(radius, weights, errors, output_dir, segments=[slice(None)]):
 	plt.close()
 
 
-def simple_run(day_code, start=200, stop=300, step=1, remark=""):
+def simple_run(day_code, start=200, stop=300, step=1, remark="", input_file=None, roi_file=None, output_root=None):
 	# configure file paths
-	HST_FILE = ("/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed____test/"
-	            "day_64.44_370-500_step1/I_artif_scale0.h5")
+	HST_FILE = input_file or os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
 	
 	SIMU_DATA_DIR = ("/Users/linfel/didymos/"
 									 f"data_high_longterm_snapshot_data/{day_code}_interp")
 	RUN_NUMBERS = range(start, stop+1, step)
 	
-	ROI_FILE = f"/Users/linfel/didymos/test_tail_extraction/{day_code}/mask_polyclip/tail_mask_polyclip.npy"
+	ROI_FILE = roi_file or f"/Users/linfel/didymos/test_tail_extraction/{day_code}/mask_auto/tail_mask_NuclRm.npy"
 	
-	OUTPUT_DIR=f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed____test/fits/{day_code}_{start}-{stop}"
+	base_output = output_root or f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed_2/fits"
+	OUTPUT_DIR=os.path.join(base_output, f"{day_code}_{start}-{stop}")
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 	print(f"\n{'='*42}\nRunning {day_code}{' '*5}{start}--{stop}{' '*5}step={step}\n{'='*42}")
 
-	# process HST image (fake HST image)
-	hst_data, log10_hst, x_km, y_km, pixel_km = load_h5_process(HST_FILE, day_code, 'intensity', OUTPUT_DIR)
+	# process HST image or artificial h5 image
+	hst_data, x_km, y_km, pixel_km = load_observation_image(HST_FILE, day_code, 'intensity', OUTPUT_DIR)
 
 	# calculate intensity from simulation results
 	sim_stack, radius, Np = process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km)
@@ -453,68 +487,24 @@ def simple_run(day_code, start=200, stop=300, step=1, remark=""):
 	constrain_mass(OUTPUT_DIR)
 
 	# make plots
-	fitting_scatterplot(I_fit, hst_data, OUTPUT_DIR)
-	vmin = [-8,-7,-6,-5,-4,-3]
+	fitting_scatterplot(I_fit, hst_data, OUTPUT_DIR, roi_flat)
+	vmin = [-8,-7,-6]
 	for value in vmin:
 		plot_fitted_image(I_fit, pixel_km, value, os.path.join(OUTPUT_DIR, f"fitted_image_vmin{value}.png"))
 	#plot_w_r(radius, weights, errors, OUTPUT_DIR)
 
-def fit_different_regions():
-	day_code = "day_64.44"
-	hst_file = os.path.join("/home/linfel/linfel_data/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
-	
-	output_dir = f"/home/linfel/linfel_data/longterm_anal/{day_code}_380-450"
-	os.makedirs(output_dir, exist_ok=True)
-	
-	# process HST image
-	hst_data, log10_hst, x_km, y_km, pixel_km = process_hst(hst_file, day_code, output_dir)
+def get_HST_image():
+	#day_list = ["day_0.34", "day_0.74", "day_1.14", "day_1.74", "day_2.15", "day_3.72", "day_4.72"]
+	#day_list = ["day_5.70", "day_11.86", "day_14.91", "day_64.44"]
+	#day_list = ["day_1.14", "day_5.70", "day_11.86", "day_14.91"]
+	day_list = ["day_83.77", "day_131.29"]
+	for day_code in day_list:
+		hst_file = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
+		output_dir = f"/Users/linfel/didymos/longterm_anal/{day_code}"
+		os.makedirs(output_dir, exist_ok=True)
 
-	# calculate intensity from simulation results
-	simu_data_dir = ("/home/linfel/linfel_data/"
-									 f"data_high_longterm_snapshot_data/{day_code}_interp")
-	RUN_NUMBERS = range(380, 451)
-	sim_stack, radius, distance_away = process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km)
-
-	ny, nx = hst_data.shape
-	region_dict = {'1': [0, nx, 0, ny],
-		             '2': [0, nx, int(0.25*ny), int(0.75*ny)],
-	               '3': [0, nx, 0, int(0.75*ny)],
-	               '4': [0, nx, int(0.25*ny), ny],
-	               '5': [int(0.375*nx), nx, 0, ny],
-	               '6': [int(0.375*nx), nx, int(0.25*ny), int(0.75*ny)],
-	               '7': [int(0.4*nx), nx, int(0.4*ny), int(0.65*ny)],
-								}
-
-	region_dict = {'1': [int(0.55*nx), nx, int(0.4*ny), int(0.65*ny)],}
-	
-	for region_key, region_range in region_dict.items():
-		print(f"# working on region {region_key}", flush=True)
-		subdir = os.path.join(output_dir, f"region{region_key}")
-		os.makedirs(subdir, exist_ok=True)
-		
-		# crop spatial range
-		ix_low = region_range[0]
-		ix_up  = region_range[1]
-		iy_low = region_range[2]
-		iy_up  = region_range[3]
-		hst_crop = hst_data[iy_low:iy_up, ix_low:ix_up]
-		sim_crop = sim_stack[iy_low:iy_up, ix_low:ix_up, :]
-		
-		# fit the weights
-		weights, errors, I_fit = fit_weight(sim_crop, hst_crop)
-		
-		# save the data
-		np.savetxt(os.path.join(subdir, 'w_r.csv'), np.array([radius, weights, errors]).T, fmt='%.8e', delimiter=',')
-		save_array_to_h5(os.path.join(subdir, 'I_fit.h5'), 'intensity', I_fit)
-
-		loaded_I_fit = load_array_from_h5(os.path.join(subdir, 'I_fit.h5'), 'intensity')
-		is_identical = np.allclose(I_fit, loaded_I_fit, rtol=1e-14, atol=1e-14)
-		print(f"Verification: Are original and loaded arrays identical? {is_identical}")
-
-		# make plots
-		fitting_scatterplot(I_fit, hst_crop, subdir)
-		plot_fitted_image(I_fit, pixel_km, subdir)
-		plot_w_r(radius, weights, errors, subdir)
+		# process HST image
+		load_observation_image(hst_file, day_code, 'intensity', output_dir)
 
 def constrain_mass(wdir):
 	# density of dust particle
@@ -537,12 +527,13 @@ def batch_run():
 	start = 370
 	stops = [500]
 	steps = [8, 4, 2, 1]
+	finput = "/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed_2/day_64.44_370-500_step1/I_artif_scale0.h5"
 
 	for step in steps:
 		for stop in stops:
-			simple_run(day_code, start=start, stop=stop, step=step, remark=f"step{step}")
+			simple_run(day_code, start=start, stop=stop, step=step, remark=f"step{step}", input_file=finput)
 
 if __name__ == "__main__":
 	batch_run()
-	#fit_different_regions()
+	#get_HST_image()
 	#constrain_mass()

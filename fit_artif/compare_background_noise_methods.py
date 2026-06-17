@@ -1,6 +1,4 @@
 import argparse
-import contextlib
-import io
 import os
 import sys
 from pathlib import Path
@@ -20,7 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
 if str(EJANAL_DIR) not in sys.path:
 	sys.path.insert(0, str(EJANAL_DIR))
 
-from create_artif import learn_background_noise
+from create_artif import extract_background_noise, make_background_noise_map
 
 
 DEFAULT_HST_PATH = "/Users/linfel/didymos/hst_raw_JianyangLi/16674/stack_31_long.fits"
@@ -68,25 +66,19 @@ def robust_background_mask(data, clip_sigma):
 
 def method1_learn_background_noise(hst_path, data, clip_sigma, rng_seed=0):
 	"""
-	Method 1: call create_artif.learn_background_noise and report the robust
+	Method 1: use create_artif's robust background/noise extractor and report the
 	median/MAD statistics used by that implementation.
 	"""
-	mask, background_level, mad, robust_sigma = robust_background_mask(data, clip_sigma)
-	noise_samples = data[mask] - background_level
-
-	stdout = io.StringIO()
-	with contextlib.redirect_stdout(stdout):
-		sampled_map = learn_background_noise(
-			reference_hst_path=hst_path,
-			target_shape=data.shape,
-			noise_scale=1.0,
-			rng_seed=rng_seed,
-			clip_sigma=clip_sigma,
-		)
+	stats, noise_samples = extract_background_noise(hst_path, clip_sigma)
+	background_level = stats["background_level"]
+	mad = stats["mad"]
+	robust_sigma = stats["robust_sigma"]
+	mask, _, _, _ = robust_background_mask(data, clip_sigma)
+	sampled_map = make_background_noise_map(noise_samples, background_level, data.shape, noise_scale=1.0, rng_seed=rng_seed)
 
 	return {
-		"method": "method1_learn_background_noise",
-		"background_region_pixels": int(mask.sum()),
+		"method": "method1_robust_median_mad",
+		"background_region_pixels": stats["background_region_pixels"],
 		"background_level": background_level,
 		"mad": mad,
 		"robust_sigma_1p4826_mad": robust_sigma,
@@ -94,7 +86,7 @@ def method1_learn_background_noise(hst_path, data, clip_sigma, rng_seed=0):
 		"noise_std": float(np.std(noise_samples)),
 		"sampled_map_mean": float(np.mean(sampled_map)),
 		"sampled_map_std": float(np.std(sampled_map)),
-		"captured_stdout": stdout.getvalue().strip(),
+		"captured_stdout": "",
 		"mask": mask,
 		"noise_samples": noise_samples,
 	}
