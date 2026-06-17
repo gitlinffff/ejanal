@@ -550,7 +550,7 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 	return summary_file
 
 
-def simple_run(day_code, start=200, stop=300, step=1, remark="", input_file=None, roi_file=None, output_root=None):
+def simple_run(day_code, start=200, stop=300, step=1, remark="", input_file=None, roi_file=None, output_root=None, save_fit_h5=True):
 	# configure file paths
 	HST_FILE = input_file or os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
 	
@@ -588,11 +588,11 @@ def simple_run(day_code, start=200, stop=300, step=1, remark="", input_file=None
 						fmt='%.8e', delimiter=',',
 						header='radius,weights,errors,Np',
 						comments='')
-	save_array_to_h5(ifit_file, 'intensity', I_fit)
-	
-	loaded_I_fit = load_array_from_h5(ifit_file, 'intensity')
-	is_identical = np.allclose(I_fit, loaded_I_fit, rtol=1e-14, atol=1e-14)
-	print(f"Verification: Are original and loaded arrays identical? {is_identical}", flush=True)
+	if save_fit_h5:
+		save_array_to_h5(ifit_file, 'intensity', I_fit)
+		loaded_I_fit = load_array_from_h5(ifit_file, 'intensity')
+		is_identical = np.allclose(I_fit, loaded_I_fit, rtol=1e-14, atol=1e-14)
+		print(f"Verification: Are original and loaded arrays identical? {is_identical}", flush=True)
 
 	# Calculate total mass of ejecta tail
 	total_mass = constrain_mass(OUTPUT_DIR)
@@ -610,10 +610,11 @@ def simple_run(day_code, start=200, stop=300, step=1, remark="", input_file=None
 	output_files = {
 		"observation_image": obs_info["image_file"],
 		"w_r_csv": wr_file,
-		"I_fit_h5": ifit_file,
 		"total_mass_txt": os.path.join(OUTPUT_DIR, "tot_mass.txt"),
 		"scatter_plot": scatter_file,
 	}
+	if save_fit_h5:
+		output_files["I_fit_h5"] = ifit_file
 	output_files.update(fitted_image_files)
 	summary_file = write_fit_summary(
 		OUTPUT_DIR,
