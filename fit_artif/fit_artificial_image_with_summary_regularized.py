@@ -27,7 +27,7 @@ REGULARIZATION_MODE = "first_difference_log_weight"
 # "second_difference_log_weight"
 # "both"
 
-REG_LAMBDA_FIRST = 1e-3
+REG_LAMBDA_FIRST = 2.0
 REG_LAMBDA_SECOND = 0.0
 REG_WEIGHT_FLOOR = 1e-30
 
@@ -392,6 +392,18 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 	else:
 		print("Warning: Cannot estimate covariance; no free weights or non-positive dof.", flush=True)
 
+	# Normalized data and regularization costs help compare the penalty scale with the image residual scale.
+	u = log_weight_values(final_weights)
+	chi2_data_per_pixel = np.sum(r_data**2) / m_data
+	chi2_reg1_per_weight = np.nan
+	chi2_reg2_per_weight = np.nan
+	if len(u) >= 2:
+		first_diff = u[1:] - u[:-1]
+		chi2_reg1_per_weight = REG_LAMBDA_FIRST * np.sum(first_diff**2) / (len(u) - 1)
+	if len(u) >= 3:
+		second_diff = u[2:] - 2.0 * u[1:-1] + u[:-2]
+		chi2_reg2_per_weight = REG_LAMBDA_SECOND * np.sum(second_diff**2) / (len(u) - 2)
+
 	# Calculate final results
 	I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
 
@@ -412,6 +424,9 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 		"weight_floor": REG_WEIGHT_FLOOR,
 		"n_data_residuals": int(m_data),
 		"n_regularization_residuals": int(n_reg),
+		"chi2_data_per_pixel": float(chi2_data_per_pixel),
+		"chi2_reg1_per_weight": float(chi2_reg1_per_weight),
+		"chi2_reg2_per_weight": float(chi2_reg2_per_weight),
 		"errors_use_data_jacobian_only": True,
 	}
 	return final_weights, weight_errors, I_fit, fit_info
@@ -603,6 +618,9 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		f"weight_floor: {fit_info['weight_floor']:.8e}",
 		f"n_data_residuals: {fit_info['n_data_residuals']}",
 		f"n_regularization_residuals: {fit_info['n_regularization_residuals']}",
+		f"chi2_data_per_pixel: {fit_info['chi2_data_per_pixel']:.8e}",
+		f"chi2_reg1_per_weight: {fit_info['chi2_reg1_per_weight']:.8e}",
+		f"chi2_reg2_per_weight: {fit_info['chi2_reg2_per_weight']:.8e}",
 		f"errors_use_data_jacobian_only: {fit_info['errors_use_data_jacobian_only']}",
 		"",
 		"Outputs",
@@ -627,7 +645,7 @@ def simple_run(day_code, start=200, stop=300, step=1, remark="", input_file=None
 	
 	ROI_FILE = roi_file or f"/Users/linfel/didymos/test_tail_extraction/{day_code}/mask_auto/tail_mask_NuclRm.npy"
 	
-	base_output = output_root or f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed_2/fits"
+	base_output = output_root or f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed/fits_regtest_lam1_{REG_LAMBDA_FIRST}"
 	OUTPUT_DIR=os.path.join(base_output, f"{day_code}_{start}-{stop}")
 	if remark!="": OUTPUT_DIR += f"_{remark}"
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -738,7 +756,7 @@ def batch_run():
 	start = 370
 	stops = [500]
 	steps = [8, 4, 2, 1]
-	finput = "/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed_2/day_64.44_370-500_step1/I_artif_scale0.h5"
+	finput = "/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/day_64.44_370-500_step1/I_artif_scale1.h5"
 
 	for step in steps:
 		for stop in stops:
