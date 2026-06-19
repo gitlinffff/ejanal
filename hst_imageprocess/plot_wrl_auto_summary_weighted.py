@@ -2,7 +2,10 @@ import glob
 import os
 import re
 from dataclasses import dataclass
+from typing import Optional
 
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -14,13 +17,15 @@ import pandas as pd
 MIN_POINTS_PER_SEGMENT = 4
 MIN_TOTAL_FIT_POINTS = 8
 MAX_LOG_WEIGHT_ERROR = 0.5       # dex; 0.5 dex means uncertainty is about a factor of 3
-END_TRIM_FRACTION = 0.18
+END_TRIM_FRACTION = 0.00
 END_TRIM_PENALTY = 0.02          # BIC-like penalty per trimmed endpoint
 OUTLIER_Z_THRESHOLD = 5.0        # reject isolated interior points only if error-normalized deviation is large
-DELTA_BIC_THRESHOLD = 6.0        # require this BIC improvement before accepting a two-piece fit
+DELTA_BIC_THRESHOLD = 4.0        # require this BIC improvement before accepting a two-piece fit
 SUMMARY_FILENAME = "w_r_fit_summary.csv"
 PLOT_FILENAME = "w_r.png"
-BASE_DIR = "/Users/linfel/didymos/longterm_anal/day_64.44_NuclRm_AutoMask_LogFit_Ifloor2"
+PLOT_FIX_YLIM = (1e-2, 1e3)      # fixed y limits. Set to 'None' if using automatic y limits
+#TRUE_REFERENCE = "/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/day_64.44_370-500_step1/w_r.csv"
+TRUE_REFERENCE = None # set None to skip plotting the reference line.
 
 @dataclass
 class LineFit:
@@ -37,7 +42,7 @@ class LineFit:
 @dataclass
 class FitChoice:
     segments: list
-    transition_idx: int | None
+    transition_idx: Optional[int]
     chi2: float
     bic: float
     model: str
@@ -148,6 +153,7 @@ def evaluate_piecewise_fit(radius, weights, errors, min_points=MIN_POINTS_PER_SE
         if best_two is None or candidate.bic < best_two.bic:
             best_two = candidate
 
+    print(one.bic - best_two.bic)
     if best_two is not None and (one.bic - best_two.bic) > DELTA_BIC_THRESHOLD:
         return best_two
     return best
@@ -234,6 +240,35 @@ def add_radius_note(begin_radius, transition_text, end_radius):
     )
 
 
+def load_true_reference(path):
+    """Load reference radius/weight data for plotting, or return None when disabled."""
+    if path is None:
+        return None
+
+    if not os.path.exists(path):
+        print(f"Warning: TRUE_REFERENCE not found: {path}")
+        return None
+
+    df = pd.read_csv(path)
+    required = {"radius", "weights"}
+    missing = required - set(df.columns)
+    if missing:
+        print(f"Warning: TRUE_REFERENCE is missing columns: {sorted(missing)}")
+        return None
+
+    radius = df["radius"].to_numpy(dtype=float)
+    weights = df["weights"].to_numpy(dtype=float)
+    valid = np.isfinite(radius) & np.isfinite(weights) & (radius > 0.0) & (weights > 0.0)
+    if not np.any(valid):
+        print(f"Warning: TRUE_REFERENCE has no positive finite radius/weights: {path}")
+        return None
+
+    radius = radius[valid]
+    weights = weights[valid]
+    order = np.argsort(radius)
+    return radius[order], weights[order]
+
+
 def parse_subdir_metadata(wdir):
     sub_dir = os.path.basename(wdir)
     match = re.match(r"^day_(?P<day_number>\d+(?:\.\d+)?)_.+_step(?P<step_number>\d+)$", sub_dir)
@@ -294,110 +329,117 @@ def build_summary_row(wdir, fit_radius, fit_choice, counts):
 
 
 def plot_w_r_auto(radius, weights, errors, wdir):
-    """Plot weights vs radius and weighted one-break piecewise power-law fit."""
-    order = np.argsort(radius)
-    radius = radius[order]
-    weights = weights[order]
-    errors = errors[order]
+	"""Plot weights vs radius and weighted one-break piecewise power-law fit."""
+	order = np.argsort(radius)
+	radius = radius[order]
+	weights = weights[order]
+	errors = errors[order]
 
-    valid = finite_positive_mask(radius, weights, errors)
-    confident = confidence_mask(radius, weights, errors)
-    fit_candidate = confident.copy()
+	valid = finite_positive_mask(radius, weights, errors)
+	confident = confidence_mask(radius, weights, errors)
+	fit_candidate = confident.copy()
 
-    if fit_candidate.sum() < MIN_TOTAL_FIT_POINTS:
-        print(f"Warning: only {fit_candidate.sum()} high-confidence points in {wdir}; falling back to all valid points.")
-        fit_candidate = valid.copy()
+	if fit_candidate.sum() < MIN_TOTAL_FIT_POINTS:
+		print(f"Warning: only {fit_candidate.sum()} high-confidence points in {wdir}; falling back to all valid points.")
+		fit_candidate = valid.copy()
 
-    candidate_idx = np.flatnonzero(fit_candidate)
-    cand_radius = radius[candidate_idx]
-    cand_weights = weights[candidate_idx]
-    cand_errors = errors[candidate_idx]
+	candidate_idx = np.flatnonzero(fit_candidate)
+	cand_radius = radius[candidate_idx]
+	cand_weights = weights[candidate_idx]
+	cand_errors = errors[candidate_idx]
 
-    core_slice = select_fit_core(cand_radius, cand_weights, cand_errors)
-    core_idx = candidate_idx[core_slice]
-    core_radius = radius[core_idx]
-    core_weights = weights[core_idx]
-    core_errors = errors[core_idx]
+	core_slice = select_fit_core(cand_radius, cand_weights, cand_errors)
+	core_idx = candidate_idx[core_slice]
+	core_radius = radius[core_idx]
+	core_weights = weights[core_idx]
+	core_errors = errors[core_idx]
 
-    core_keep = reject_internal_outliers(core_radius, core_weights, core_errors)
-    fit_idx = core_idx[core_keep]
+	core_keep = reject_internal_outliers(core_radius, core_weights, core_errors)
+	fit_idx = core_idx[core_keep]
 
-    fit_mask = np.zeros(len(radius), dtype=bool)
-    fit_mask[fit_idx] = True
-    fit_radius = radius[fit_mask]
-    fit_weights = weights[fit_mask]
-    fit_errors = errors[fit_mask]
+	fit_mask = np.zeros(len(radius), dtype=bool)
+	fit_mask[fit_idx] = True
+	fit_radius = radius[fit_mask]
+	fit_weights = weights[fit_mask]
+	fit_errors = errors[fit_mask]
 
-    if len(fit_radius) < MIN_TOTAL_FIT_POINTS:
-        print(f"Warning: too few final fit points in {wdir}; using candidate points instead.")
-        fit_mask = fit_candidate
-        fit_radius = radius[fit_mask]
-        fit_weights = weights[fit_mask]
-        fit_errors = errors[fit_mask]
+	if len(fit_radius) < MIN_TOTAL_FIT_POINTS:
+		print(f"Warning: too few final fit points in {wdir}; using candidate points instead.")
+		fit_mask = fit_candidate
+		fit_radius = radius[fit_mask]
+		fit_weights = weights[fit_mask]
+		fit_errors = errors[fit_mask]
 
-    fit_choice = evaluate_piecewise_fit(fit_radius, fit_weights, fit_errors)
+	fit_choice = evaluate_piecewise_fit(fit_radius, fit_weights, fit_errors)
 
-    counts = {
-        "n_total": len(radius),
-        "n_valid": int(valid.sum()),
-        "n_low_confidence": int((valid & ~confident).sum()),
-        "n_trimmed_or_outlier": int((fit_candidate & ~fit_mask).sum()),
-    }
+	counts = {
+		"n_total": len(radius),
+		"n_valid": int(valid.sum()),
+		"n_low_confidence": int((valid & ~confident).sum()),
+		"n_trimmed_or_outlier": int((fit_candidate & ~fit_mask).sum()),
+	}
 
-    plt.figure(figsize=(8, 6))
+	plt.figure(figsize=(8, 6))
+	true_reference = load_true_reference(TRUE_REFERENCE)
+	if true_reference is not None:
+		ref_radius, ref_weights = true_reference
+		plt.loglog(ref_radius, ref_weights, "b--", linewidth=1.5, alpha=0.65, zorder=9, label="True reference")
 
-    # Plot all valid data with error bars; invalid data are ignored because log axes cannot show them.
-    if np.any(valid):
-        plt.errorbar(
-            radius[valid],
-            weights[valid],
-            yerr=errors[valid],
-            fmt="o",
-            ms=4,
-            capsize=3,
-            alpha=0.28,
-            label="All valid weights",
-        )
+	# Plot all valid data with error bars; invalid data are ignored because log axes cannot show them.
+	if np.any(valid):
+		plt.errorbar(
+			radius[valid],
+			weights[valid],
+			yerr=errors[valid],
+			fmt="o",
+			ms=4,
+			capsize=3,
+			alpha=0.28,
+			label="All valid weights",
+		)
 
-    low_conf = valid & ~confident
-    if np.any(low_conf):
-        plt.loglog(radius[low_conf], weights[low_conf], "x", ms=6, mew=1.2, label="Low-confidence")
+	low_conf = valid & ~confident
+	if np.any(low_conf):
+		plt.loglog(radius[low_conf], weights[low_conf], "x", ms=6, mew=1.2, label="Low-confidence")
 
-    rejected = fit_candidate & ~fit_mask
-    if np.any(rejected):
-        plt.loglog(radius[rejected], weights[rejected], "rx", ms=6, mew=1.5, label="Trimmed / outlier")
+	rejected = fit_candidate & ~fit_mask
+	if np.any(rejected):
+		plt.loglog(radius[rejected], weights[rejected], "rx", ms=6, mew=1.5, label="Trimmed / outlier")
 
-    plt.loglog(radius[fit_mask], weights[fit_mask], "o", ms=4, label="Used in fit")
+	plt.loglog(radius[fit_mask], weights[fit_mask], "o", ms=4, color="#289451", alpha=0.75, label="Used in fit")
 
-    colors = ["#8c564b", "#ff7f0e"]
-    for i, (ss, fit) in enumerate(fit_choice.segments):
-        xp = fit_radius[ss]
-        fit_line = 10.0**fit.intercept * xp**fit.slope
-        label = f"Fit {i + 1}: slope={fit.slope:.2f}±{fit.slope_err:.2f}"
-        plt.loglog(xp, fit_line, "--", color=colors[i % len(colors)], linewidth=2, zorder=10, label=label)
+	colors = ["#8c564b", "#ff7f0e"]
+	for i, (ss, fit) in enumerate(fit_choice.segments):
+		xp = fit_radius[ss]
+		fit_line = 10.0**fit.intercept * xp**fit.slope
+		label = f"Fit {i + 1}: slope={fit.slope:.2f}±{fit.slope_err:.2f}"
+		plt.loglog(xp, fit_line, "--", color=colors[i % len(colors)], linewidth=1.5, zorder=10, label=label)
 
-    if fit_choice.transition_idx is not None:
-        transition_radius = fit_radius[fit_choice.transition_idx]
-        plt.axvline(transition_radius, color="0.4", linestyle=":", linewidth=1)
-        transition_text = f"{transition_radius:.3e} m"
-    else:
-        transition_text = "N/A (single fit)"
+	if fit_choice.transition_idx is not None:
+		transition_radius = fit_radius[fit_choice.transition_idx]
+		plt.axvline(transition_radius, color="0.4", linestyle=":", linewidth=1)
+		transition_text = f"{transition_radius:.3e} m"
+	else:
+		transition_text = "N/A (single fit)"
 
-    add_radius_note(fit_radius[0], transition_text, fit_radius[-1])
+	add_radius_note(fit_radius[0], transition_text, fit_radius[-1])
 
-    positive_weights = weights[valid]
-    if len(positive_weights) > 0:
-        plt.ylim(positive_weights.min() * 0.1, positive_weights.max() * 10.0)
+	if PLOT_FIX_YLIM is not None:
+		plt.ylim(*PLOT_FIX_YLIM)
+	else:
+		positive_weights = weights[valid]
+		if len(positive_weights) > 0:
+			plt.ylim(positive_weights.min() * 0.1, positive_weights.max() * 10.0)
 
-    plt.xlabel("Particle Radius (m)")
-    plt.ylabel("Fitted Weights")
-    plt.title("Weights vs. Radius")
-    plt.legend(fontsize=9)
-    plt.grid(True, which="both", ls="--", linewidth=0.5)
-    plt.savefig(os.path.join(wdir, PLOT_FILENAME), dpi=150, bbox_inches="tight", pad_inches=0.1)
-    plt.close()
+	plt.xlabel("Particle Radius (m)")
+	plt.ylabel("Fitted Weights")
+	plt.title("Weights vs. Radius")
+	plt.legend(fontsize=9)
+	plt.grid(True, which="both", ls="--", linewidth=0.5)
+	plt.savefig(os.path.join(wdir, PLOT_FILENAME), dpi=150, bbox_inches="tight", pad_inches=0.1)
+	plt.close()
 
-    return build_summary_row(wdir, fit_radius, fit_choice, counts)
+	return build_summary_row(wdir, fit_radius, fit_choice, counts)
 
 
 def plot_w(wdir):
@@ -444,4 +486,10 @@ def process_base_dir(base_dir):
 
 
 if __name__ == "__main__":
-    process_base_dir(BASE_DIR)
+	BASE_DIR=f"/Users/linfel/didymos/longterm_anal/day_64.44_AutoMask_NuclRm_LogFit_Reg_Lam1_2.0"
+	process_base_dir(BASE_DIR)
+#	for i in range(6):
+#		BASE_DIR=f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/fits_regularized_lam1_2.0/auto_mask/artif_scale{i}"
+#		process_base_dir(BASE_DIR)
+#		BASE_DIR=f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/fits_regularized_lam1_2.0/polygon_mask/artif_scale{i}"
+#		process_base_dir(BASE_DIR)
