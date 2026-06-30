@@ -136,7 +136,7 @@ def make_step_montages(parent, panels, summaries_dir, tile_width, tile_height):
 			[panel for panel in panels if panel.step == step],
 			key=lambda panel: natural_key(panel.case),
 		)
-		output_path = summaries_dir / f"wrl_step{step}_montage.png"
+		output_path = summaries_dir / f"wr_step{step}_montage.png"
 		make_contact_sheet(
 			step_panels,
 			output_path,
@@ -187,7 +187,7 @@ def make_all_steps_montage(parent, panels, summaries_dir, tile_width, tile_heigh
 			y = y0 + title_height + (tile_height - resized.height) // 2
 			canvas.paste(resized, (x, y))
 
-	output_path = summaries_dir / "wrl_all_steps_montage.png"
+	output_path = summaries_dir / "wr_all_steps_montage.png"
 	output_path.parent.mkdir(parents=True, exist_ok=True)
 	canvas.save(output_path)
 	return output_path

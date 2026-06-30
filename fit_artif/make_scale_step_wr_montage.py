@@ -9,6 +9,11 @@ def natural_key(text):
 	return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", str(text))]
 
 
+def numeric_suffix_key(path):
+	match = re.search(r"([-+]?(?:\d+(?:\.\d*)?|\.\d+))$", path.name)
+	return (0, float(match.group(1))) if match else (1, natural_key(path.name))
+
+
 def load_font(size):
 	for path in (
 		"/System/Library/Fonts/Supplemental/Arial.ttf",
@@ -37,13 +42,13 @@ def resize_to_fit(image, width, height):
 	return image.resize(size, Image.Resampling.LANCZOS)
 
 
-def make_montage(roi_dir, steps, output_name, tile_width, tile_height):
+def make_montage(roi_dir, steps, output_name, tile_width, tile_height, scale_glob="artif_scale*"):
 	scale_dirs = sorted(
-		[path for path in roi_dir.glob("artif_scale*") if path.is_dir()],
-		key=lambda path: natural_key(path.name),
+		[path for path in roi_dir.glob(scale_glob) if path.is_dir()],
+		key=numeric_suffix_key,
 	)
 	if not scale_dirs:
-		raise FileNotFoundError(f"No artif_scale* folders found under {roi_dir}")
+		raise FileNotFoundError(f"No folders matching {scale_glob!r} found under {roi_dir}")
 
 	padding = 28
 	label_height = 48
@@ -94,7 +99,7 @@ def main():
 		help="Either the fits root containing ROI folders, or one ROI folder such as auto_mask.",
 	)
 	parser.add_argument("--steps", type=int, nargs="+", default=[1, 2, 4, 8], help="Step columns to include.")
-	parser.add_argument("--output-name", default="wrl_scale_by_step_montage.png")
+	parser.add_argument("--output-name", default="wr_scale_by_step_montage.png")
 	parser.add_argument("--tile-width", type=int, default=720)
 	parser.add_argument("--tile-height", type=int, default=560)
 	args = parser.parse_args()
@@ -117,9 +122,9 @@ def main():
 if __name__ == "__main__":
 	main()
 """
-python make_scale_step_wrl_montage.py FITS_OR_ROI_FOLDER \
+python make_scale_step_wr_montage.py FITS_OR_ROI_FOLDER \
   --steps 1 2 4 8 \
   --tile-width 1200 \
   --tile-height 930 \
-  --output-name wrl_scale_by_step_montage.png
+  --output-name wr_scale_by_step_montage.png
 """
