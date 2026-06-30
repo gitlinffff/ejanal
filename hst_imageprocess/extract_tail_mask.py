@@ -19,20 +19,20 @@ Batch usage example:
   python repos/ejanal/hst_imageprocess/extract_tail_mask.py \
     --day-codes day_64.44 day_78.65 \
     --hst-root /path/to/hst_raw_JianyangLi \
-    --output-dir workspace/tail_mask_outputs
+    --output-root workspace/tail_mask_outputs
 
 Direct-file usage example:
 
   python repos/ejanal/hst_imageprocess/extract_tail_mask.py \
     --day-codes day_64.44 \
     --fits-files workspace/stack_31_long.fits \
-    --output-dir workspace/tail_mask_outputs \
+    --output-root workspace/tail_mask_outputs \
 		--search-length-km 6000.0
 	python extract_tail_mask.py \
-			--day-codes day_64.44  \
+			--day-codes day_83.77 day_131.29 \
 			--hst-root /Users/linfel/didymos/hst_raw_JianyangLi \
-			--output-dir /Users/linfel/didymos/scix-ej/workspace/tail_mask_outputs \
-			--search-width-km 150
+			--output-root /Users/linfel/didymos/longterm_anal \
+			--search-width-km 150 \
 			--mask-threshold-offset 0.15 \
 			--contrast-threshold 0.20 \
 			--mask-width-km 140 \
@@ -61,9 +61,9 @@ def parse_args():
 		help="Root directory prepended to day_hstfile_mapping when --fits-files is omitted.",
 	)
 	parser.add_argument(
-		"--output-dir",
+		"--output-root",
 		required=True,
-		help="Directory for .npy masks and diagnostic plots.",
+		help="Root directory. Outputs are written under <output-root>/<day-code>.",
 	)
 	parser.add_argument("--smooth-sigma", type=float, default=1.5)
 	parser.add_argument("--search-length-km", type=float, default=5000.0)
@@ -308,12 +308,13 @@ def process_one(day_code, fits_path, output_dir, args):
 
 def main():
 	args = parse_args()
-	os.makedirs(args.output_dir, exist_ok=True)
 	jobs = resolve_jobs(args.day_codes, args.fits_files, args.hst_root)
 	failures = []
 	for day_code, fits_path in jobs:
+		output_dir = os.path.join(args.output_root, day_code)
+		os.makedirs(output_dir, exist_ok=True)
 		try:
-			process_one(day_code, fits_path, args.output_dir, args)
+			process_one(day_code, fits_path, output_dir, args)
 		except Exception as exc:
 			failures.append((day_code, fits_path, str(exc)))
 			print(f"{day_code}: failed for {fits_path}: {exc}")
