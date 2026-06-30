@@ -623,7 +623,7 @@ def main():
 	jobs = resolve_jobs(args.day_codes, args.fits_files, args.hst_root)
 	failures = []
 	for day_code, fits_path in jobs:
-		output_dir = os.path.join(args.output_root, day_code)
+		output_dir = os.path.join(args.output_root, day_code, "mask_auto")
 		os.makedirs(output_dir, exist_ok=True)
 		try:
 			process_one(day_code, fits_path, output_dir, args)
