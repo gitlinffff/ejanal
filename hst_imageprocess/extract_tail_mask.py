@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import tempfile
 
@@ -66,14 +67,14 @@ def parse_args():
 		help="Root directory. Outputs are written under <output-root>/<day-code>.",
 	)
 	parser.add_argument("--smooth-sigma", type=float, default=1.5)
-	parser.add_argument("--search-length-km", type=float, default=5000.0)
-	parser.add_argument("--search-width-km", type=float, default=120.0)
-	parser.add_argument("--mask-width-km", type=float, default=110.0)
+	parser.add_argument("--search-length-km", type=float, default=25000.0)
+	parser.add_argument("--search-width-km", type=float, default=150.0)
+	parser.add_argument("--mask-width-km", type=float, default=140.0)
 	parser.add_argument("--radial-start-km", type=float, default=60.0)
 	parser.add_argument("--angle-samples", type=int, default=361)
 	parser.add_argument("--bin-size-km", type=float, default=125.0)
-	parser.add_argument("--contrast-threshold", type=float, default=0.35)
-	parser.add_argument("--mask-threshold-offset", type=float, default=0.25)
+	parser.add_argument("--contrast-threshold", type=float, default=0.20)
+	parser.add_argument("--mask-threshold-offset", type=float, default=0.15)
 	parser.add_argument("--seed-radius-km", type=float, default=40.0)
 	parser.add_argument("--dilation-iterations", type=int, default=2)
 	return parser.parse_args()
@@ -277,9 +278,10 @@ def process_one(day_code, fits_path, output_dir, args):
 	mask_path = os.path.join(output_dir, f"{day_code}_tail_mask.npy")
 	mask_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_mask_NuclRm.npy")
 	overlay_path = os.path.join(output_dir, f"{day_code}_tail_overlay.png")
-	masked_path = os.path.join(output_dir, f"{day_code}_tail_masked.png")
+	masked_path = os.path.join(output_dir, f"{day_code}_tail_mask.png")
 	overlay_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_overlay_NuclRm.png")
-	masked_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_masked_NuclRm.png")
+	masked_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_mask_NuclRm.png")
+	metadata_path = os.path.join(output_dir, f"{day_code}_tail_mask_metadata.json")
 	np.save(mask_path, mask_1d)
 	np.save(mask_no_nucleus_path, mask_no_nucleus_1d)
 	plot_tail_overlay(log10_hst, mask_2d, extent, overlay_path, day_code, metadata)
@@ -287,11 +289,39 @@ def process_one(day_code, fits_path, output_dir, args):
 	plot_tail_overlay(log10_hst, mask_no_nucleus_2d, extent, overlay_no_nucleus_path, f"{day_code} no nucleus", metadata)
 	plot_masked_tail(log10_hst, mask_no_nucleus_2d, extent, masked_no_nucleus_path, f"{day_code} no nucleus")
 
+	run_metadata = {
+		"day_code": day_code,
+		"fits_path": fits_path,
+		"output_dir": output_dir,
+		"parameters": vars(args),
+		"image": {
+			"shape": [int(ny), int(nx)],
+			"pixel_km": float(pixel_km),
+			"extent": [float(value) for value in extent],
+			"finite_positive_pixels": int(valid.sum()),
+		},
+		"mask": {
+			"selected_pixels": int(mask_1d.sum()),
+			"selected_pixels_no_nucleus": int(mask_no_nucleus_1d.sum()),
+			"total_pixels": int(mask_1d.size),
+			"output_files": {
+				"mask": mask_path,
+				"mask_no_nucleus": mask_no_nucleus_path,
+				"overlay": overlay_path,
+				"masked": masked_path,
+				"overlay_no_nucleus": overlay_no_nucleus_path,
+				"masked_no_nucleus": masked_no_nucleus_path,
+			},
+		},
+		"tail_detection": metadata,
+	}
+	with open(metadata_path, "w", encoding="utf-8") as f:
+		json.dump(run_metadata, f, indent=2, sort_keys=False)
+
 	print(
 		f"{day_code}: mask={mask_path} selected={int(mask_1d.sum())} "
 		f"mask_no_nucleus={mask_no_nucleus_path} selected_no_nucleus={int(mask_no_nucleus_1d.sum())} "
-		f"pixels={mask_1d.size} angle_deg={metadata['angle_deg']:.2f} "
-		f"tail_length_km={metadata['tail_length_km']:.1f}"
+		f"pixels={mask_1d.size} metadata={metadata_path}"
 	)
 	return {
 		"day_code": day_code,
@@ -302,6 +332,7 @@ def process_one(day_code, fits_path, output_dir, args):
 		"masked_path": masked_path,
 		"overlay_no_nucleus_path": overlay_no_nucleus_path,
 		"masked_no_nucleus_path": masked_no_nucleus_path,
+		"metadata_path": metadata_path,
 		"shape": (ny, nx),
 	}
 
