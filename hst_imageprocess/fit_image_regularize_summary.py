@@ -20,16 +20,17 @@ from render_synthetic import plot_fitted_image
 # -----------------------------
 # User-adjustable regularization
 # -----------------------------
-REGULARIZATION_MODE = "first_difference_log_weight"
+REGULARIZATION_MODE = "both"
 # Options:
 # None
 # "first_difference_log_weight"
 # "second_difference_log_weight"
 # "both"
 
-REG_LAMBDA_FIRST = 2.0
+REG_LAMBDA_FIRST = 0.02
 REG_LAMBDA_SECOND = 0.0
 REG_WEIGHT_FLOOR = 1e-30
+# Lambdas scale derivative penalties integrated over x = log10(radius), so retune them after changing grids.
 
 # ==================== h5 save and load file ========================
 def save_array_to_h5(file_path, data_name, data):
@@ -259,23 +260,39 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 def log_weight_values(weights):
 	return np.log10(weights + REG_WEIGHT_FLOOR)
 
-def regularization_residuals(weights):
-	"""Return extra residual terms for log-weight smoothness regularization."""
+def log_radius_derivatives(weights, radius):
+	"""Return derivatives of log weight on a nonuniform log10(radius) grid."""
+	u = log_weight_values(weights)
+	x = np.log10(np.asarray(radius, dtype=float))
+	if u.shape != x.shape:
+		raise ValueError("weights and radius must have the same shape.")
+	if np.any(~np.isfinite(x)) or np.any(np.diff(x) <= 0.0):
+		raise ValueError("radius must contain finite, positive, strictly increasing values.")
+
+	dx = np.diff(x)
+	first_derivative = np.diff(u) / dx
+	if len(u) < 3:
+		return first_derivative, dx, np.array([]), np.array([])
+
+	second_width = 0.5 * (dx[:-1] + dx[1:])
+	second_derivative = np.diff(first_derivative) / second_width
+	return first_derivative, dx, second_derivative, second_width
+
+def regularization_residuals(weights, radius):
+	"""Return log-weight derivative penalties on the log10(radius) grid."""
 	if REGULARIZATION_MODE is None:
 		return np.array([], dtype=float)
 
-	u = log_weight_values(weights)
+	first_derivative, first_width, second_derivative, second_width = log_radius_derivatives(weights, radius)
 	residuals = []
 
 	if REGULARIZATION_MODE in ["first_difference_log_weight", "both"]:
-		if REG_LAMBDA_FIRST > 0.0 and len(u) >= 2:
-			first_diff = u[1:] - u[:-1]
-			residuals.append(np.sqrt(REG_LAMBDA_FIRST) * first_diff)
+		if REG_LAMBDA_FIRST > 0.0 and first_derivative.size:
+			residuals.append(np.sqrt(REG_LAMBDA_FIRST * first_width) * first_derivative)
 
 	if REGULARIZATION_MODE in ["second_difference_log_weight", "both"]:
-		if REG_LAMBDA_SECOND > 0.0 and len(u) >= 3:
-			second_diff = u[2:] - 2.0 * u[1:-1] + u[:-2]
-			residuals.append(np.sqrt(REG_LAMBDA_SECOND) * second_diff)
+		if REG_LAMBDA_SECOND > 0.0 and second_derivative.size:
+			residuals.append(np.sqrt(REG_LAMBDA_SECOND * second_width) * second_derivative)
 
 	if not residuals:
 		return np.array([], dtype=float)
@@ -288,9 +305,9 @@ def data_residuals_logSpace(weights, I_models, I_obs):
 		return np.full_like(I_obs, 1e30)
 	return np.log10(I_obs) - np.log10(I_fit)
 
-def residuals_logSpace(weights, I_models, I_obs):
+def residuals_logSpace(weights, I_models, I_obs, radius):
 	data_residuals = data_residuals_logSpace(weights, I_models, I_obs)
-	reg_residuals = regularization_residuals(weights)
+	reg_residuals = regularization_residuals(weights, radius)
 	if reg_residuals.size == 0:
 		return data_residuals
 	return np.concatenate([data_residuals, reg_residuals])
@@ -319,7 +336,7 @@ def prepare_log_fit_inputs(simu, obsr, roi_mask_1d, positive_floor=1e-20):
 
 	return fit_input_X, fit_input_Y, fit_input_X[combined_mask, :], fit_input_Y[combined_mask], combined_mask
 
-def fit_weight(simu, obsr, polygon_mask_1d):
+def fit_weight(simu, obsr, polygon_mask_1d, radius):
 	# set fitting input X and Y, then keep finite positive observation pixels inside ROI
 	fit_input_X, fit_input_Y, fit_input_X_filtered, fit_input_Y_filtered, combined_mask = prepare_log_fit_inputs(
 		simu,
@@ -361,7 +378,7 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 		residuals_logSpace,
 		initial_weights,
 		bounds=(lower_bounds, upper_bounds),
-		args=(fit_input_X_filtered, fit_input_Y_filtered),
+		args=(fit_input_X_filtered, fit_input_Y_filtered, radius),
 		verbose=1 # Helpful to see the convergence path
 	)
 	final_weights = result.x
@@ -393,16 +410,18 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 		print("Warning: Cannot estimate covariance; no free weights or non-positive dof.", flush=True)
 
 	# Normalized data and regularization costs help compare the penalty scale with the image residual scale.
-	u = log_weight_values(final_weights)
 	chi2_data_per_pixel = np.sum(r_data**2) / m_data
 	chi2_reg1_per_weight = np.nan
 	chi2_reg2_per_weight = np.nan
-	if len(u) >= 2:
-		first_diff = u[1:] - u[:-1]
-		chi2_reg1_per_weight = REG_LAMBDA_FIRST * np.sum(first_diff**2) / (len(u) - 1)
-	if len(u) >= 3:
-		second_diff = u[2:] - 2.0 * u[1:-1] + u[:-2]
-		chi2_reg2_per_weight = REG_LAMBDA_SECOND * np.sum(second_diff**2) / (len(u) - 2)
+	first_derivative, first_width, second_derivative, second_width = log_radius_derivatives(final_weights, radius)
+	if first_derivative.size:
+		chi2_reg1_per_weight = (
+			REG_LAMBDA_FIRST * np.sum(first_width * first_derivative**2) / first_derivative.size
+		)
+	if second_derivative.size:
+		chi2_reg2_per_weight = (
+			REG_LAMBDA_SECOND * np.sum(second_width * second_derivative**2) / second_derivative.size
+		)
 
 	# Calculate final results
 	I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
@@ -422,6 +441,7 @@ def fit_weight(simu, obsr, polygon_mask_1d):
 		"lambda_first": REG_LAMBDA_FIRST,
 		"lambda_second": REG_LAMBDA_SECOND,
 		"weight_floor": REG_WEIGHT_FLOOR,
+		"regularization_coordinate": "log10(radius_m)",
 		"n_data_residuals": int(m_data),
 		"n_regularization_residuals": int(n_reg),
 		"chi2_data_per_pixel": float(chi2_data_per_pixel),
@@ -616,6 +636,7 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		f"lambda_first: {fit_info['lambda_first']:.8e}",
 		f"lambda_second: {fit_info['lambda_second']:.8e}",
 		f"weight_floor: {fit_info['weight_floor']:.8e}",
+		f"regularization_coordinate: {fit_info['regularization_coordinate']}",
 		f"n_data_residuals: {fit_info['n_data_residuals']}",
 		f"n_regularization_residuals: {fit_info['n_regularization_residuals']}",
 		f"chi2_data_per_pixel: {fit_info['chi2_data_per_pixel']:.8e}",
@@ -656,7 +677,7 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 	print(f"ROI file: {ROI_FILE}", flush=True)
 	
 	# fit the weights
-	weights, errors, I_fit, fit_info = fit_weight(sim_stack, hst_data, roi_flat)
+	weights, errors, I_fit, fit_info = fit_weight(sim_stack, hst_data, roi_flat, radius)
 	
 	# save the data
 	wr_file = os.path.join(OUTPUT_DIR, 'w_r.csv')
@@ -749,11 +770,18 @@ def batch_run():
 	start = 370
 	stops = [480, 490, 500]
 	steps = [8, 4, 2, 1]
+	
+	# ---------------------------------
+	# Path for fitting artificial image
+	# ---------------------------------
 	#HST_FILE = "/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/day_64.44_370-500_step1/I_artif_scale1.h5"
 	#SIMU_DATA_DIR = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	#ROI_FILE = f"/Users/linfel/didymos/test_tail_extraction/{day_code}/mask_auto/tail_mask_NuclRm.npy"
 	#base_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed/fits_regtest_scale1_lam1_{REG_LAMBDA_FIRST}"
 
+	# ---------------------------------
+	# Path for fitting real HST image
+	# ---------------------------------
 	HST_FILE = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
 	SIMU_DATA_DIR = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/day_64.44_tail_mask_NuclRm.npy"
