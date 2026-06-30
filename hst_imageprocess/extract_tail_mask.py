@@ -181,6 +181,83 @@ def parse_args():
 			"clipped back to the final corridor. Larger values slightly expand/fill the mask."
 		),
 	)
+	parser.add_argument(
+		"--centerline-mode",
+		choices=("straight", "curved"),
+		default="straight",
+		help=(
+			"Tail geometry model. 'straight' uses one fixed angle from the nucleus. 'curved' "
+			"traces the local brightness ridge in radial bins and builds the mask around the "
+			"smoothed curved centerline."
+		),
+	)
+	parser.add_argument(
+		"--inner-angle-length-km",
+		type=float,
+		default=4000.0,
+		help=(
+			"For curved mode, estimate the initial direction using only this inner radial "
+			"distance. This anchors the coordinate system near the nucleus before tracing "
+			"the outer bend."
+		),
+	)
+	parser.add_argument(
+		"--trace-start-km",
+		type=float,
+		default=250.0,
+		help="For curved mode, first radial distance where the tail ridge is traced.",
+	)
+	parser.add_argument(
+		"--trace-stop-km",
+		type=float,
+		default=None,
+		help=(
+			"For curved mode, last radial distance where the tail ridge is traced. If omitted, "
+			"--search-length-km is used."
+		),
+	)
+	parser.add_argument(
+		"--trace-bin-size-km",
+		type=float,
+		default=250.0,
+		help=(
+			"For curved mode, radial spacing between traced centerline points. Smaller values "
+			"follow local curvature more closely but are noisier."
+		),
+	)
+	parser.add_argument(
+		"--trace-half-width-km",
+		type=float,
+		default=1000.0,
+		help=(
+			"For curved mode, maximum cross-tail offset searched for the local brightness peak "
+			"at each radial bin."
+		),
+	)
+	parser.add_argument(
+		"--trace-offset-samples",
+		type=int,
+		default=81,
+		help="For curved mode, number of cross-tail offsets sampled at each radial bin.",
+	)
+	parser.add_argument(
+		"--centerline-smooth-bins",
+		type=int,
+		default=5,
+		help=(
+			"For curved mode, moving-median window in traced radial bins used to smooth the "
+			"centerline offsets. Use 1 for no smoothing."
+		),
+	)
+	parser.add_argument(
+		"--centerline-min-contrast",
+		type=float,
+		default=0.03,
+		help=(
+			"For curved mode, minimum local log10 contrast between the traced ridge peak and "
+			"the edge offsets. Lower values trace fainter outer tail but are more noise-prone."
+		),
+	)
 	return parser.parse_args()
 
 
@@ -238,10 +315,66 @@ def estimate_tail_angle(smoothed_log, nucleus_rc, search_length_px, search_width
 	return best_angle
 
 
+def moving_nanmedian(values, window):
+	if window <= 1:
+		return values.copy()
+
+	window = int(window)
+	if window % 2 == 0:
+		window += 1
+	half = window // 2
+	smoothed = np.full_like(values, np.nan, dtype=float)
+	for i in range(values.size):
+		lo = max(0, i - half)
+		hi = min(values.size, i + half + 1)
+		if np.any(np.isfinite(values[lo:hi])):
+			smoothed[i] = np.nanmedian(values[lo:hi])
+	return smoothed
+
+
+def trace_curved_centerline(smoothed, nucleus_rc, angle, search_length_px, trace_start_px,
+							trace_stop_px, trace_bin_size_px, trace_half_width_px,
+							trace_offset_samples, centerline_smooth_bins,
+							centerline_min_contrast):
+	cy, cx = nucleus_rc
+	trace_stop_px = min(trace_stop_px, search_length_px)
+	radii = np.arange(trace_start_px, trace_stop_px + trace_bin_size_px, trace_bin_size_px)
+	offsets = np.linspace(-trace_half_width_px, trace_half_width_px, trace_offset_samples)
+	fill_value = float(np.nanmin(smoothed))
+	raw_offsets = []
+	contrasts = []
+
+	for radius in radii:
+		rows = cy + np.sin(angle) * radius + np.cos(angle) * offsets
+		cols = cx + np.cos(angle) * radius - np.sin(angle) * offsets
+		samples = map_coordinates(smoothed, [rows, cols], order=1, mode="constant", cval=fill_value)
+		peak_idx = int(np.nanargmax(samples))
+		edge_count = max(3, int(0.15 * offsets.size))
+		edge_samples = np.r_[samples[:edge_count], samples[-edge_count:]]
+		edge_level = float(np.nanpercentile(edge_samples, 75))
+		contrast = float(samples[peak_idx] - edge_level)
+		raw_offsets.append(float(offsets[peak_idx]) if contrast >= centerline_min_contrast else np.nan)
+		contrasts.append(contrast)
+
+	raw_offsets = np.asarray(raw_offsets, dtype=float)
+	contrasts = np.asarray(contrasts, dtype=float)
+	valid_trace = np.isfinite(raw_offsets)
+	if valid_trace.sum() < 2:
+		raw_offsets[:] = 0.0
+		valid_trace[:] = True
+
+	filled_offsets = np.interp(radii, radii[valid_trace], raw_offsets[valid_trace])
+	smooth_offsets = moving_nanmedian(filled_offsets, centerline_smooth_bins)
+	return radii, smooth_offsets, raw_offsets, contrasts
+
+
 def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, search_width_km,
 					mask_width_km, radial_start_km, angle_samples, bin_size_km,
 					contrast_threshold, mask_threshold_offset, seed_radius_km,
-					dilation_iterations):
+					dilation_iterations, centerline_mode, inner_angle_length_km,
+					trace_start_km, trace_stop_km, trace_bin_size_km,
+					trace_half_width_km, trace_offset_samples,
+					centerline_smooth_bins, centerline_min_contrast):
 	smoothed = gaussian_filter(log10_hst, smooth_sigma)
 	nucleus_rc = np.unravel_index(np.nanargmax(smoothed), smoothed.shape)
 	search_length_px = max(10.0, search_length_km / pixel_km)
@@ -249,8 +382,11 @@ def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, 
 	mask_width_px = max(2.0, mask_width_km / pixel_km)
 	radial_start_px = max(2.0, radial_start_km / pixel_km)
 	seed_radius_px = max(2.0, seed_radius_km / pixel_km)
+	angle_search_length_px = search_length_px
+	if centerline_mode == "curved":
+		angle_search_length_px = max(radial_start_px + 10.0, inner_angle_length_km / pixel_km)
 	angle = estimate_tail_angle(
-		smoothed, nucleus_rc, search_length_px, search_width_px, radial_start_px, angle_samples
+		smoothed, nucleus_rc, angle_search_length_px, search_width_px, radial_start_px, angle_samples
 	)
 
 	cy, cx = nucleus_rc
@@ -259,14 +395,43 @@ def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, 
 	dy = y_idx - cy
 	along = dx * np.cos(angle) + dy * np.sin(angle)
 	perp = -dx * np.sin(angle) + dy * np.cos(angle)
+	centerline = np.zeros_like(along)
+	trace_metadata = None
+	if centerline_mode == "curved":
+		trace_stop_km = search_length_km if trace_stop_km is None else trace_stop_km
+		trace_radii, trace_offsets, raw_offsets, trace_contrasts = trace_curved_centerline(
+			smoothed=smoothed,
+			nucleus_rc=nucleus_rc,
+			angle=angle,
+			search_length_px=search_length_px,
+			trace_start_px=max(0.0, trace_start_km / pixel_km),
+			trace_stop_px=max(0.0, trace_stop_km / pixel_km),
+			trace_bin_size_px=max(4.0, trace_bin_size_km / pixel_km),
+			trace_half_width_px=max(mask_width_px, trace_half_width_km / pixel_km),
+			trace_offset_samples=trace_offset_samples,
+			centerline_smooth_bins=centerline_smooth_bins,
+			centerline_min_contrast=centerline_min_contrast,
+		)
+		centerline = np.interp(along, trace_radii, trace_offsets, left=trace_offsets[0], right=trace_offsets[-1])
+		trace_metadata = {
+			"trace_radii_km": [float(value * pixel_km) for value in trace_radii],
+			"trace_offsets_km": [float(value * pixel_km) for value in trace_offsets],
+			"raw_trace_offsets_km": [None if not np.isfinite(value) else float(value * pixel_km) for value in raw_offsets],
+			"trace_contrasts": [float(value) for value in trace_contrasts],
+		}
+	perp_from_centerline = perp - centerline
 
 	bin_size_px = max(4.0, bin_size_km / pixel_km)
 	bin_edges = np.arange(0.0, search_length_px + bin_size_px, bin_size_px)
 	profile = []
 	background = []
 	for lo, hi in zip(bin_edges[:-1], bin_edges[1:]):
-		core = (along >= lo) & (along < hi) & (np.abs(perp) <= mask_width_px) & valid
-		side = (along >= lo) & (along < hi) & (np.abs(perp) >= 2 * mask_width_px) & (np.abs(perp) <= 4 * mask_width_px) & valid
+		core = (along >= lo) & (along < hi) & (np.abs(perp_from_centerline) <= mask_width_px) & valid
+		side = (
+			(along >= lo) & (along < hi)
+			& (np.abs(perp_from_centerline) >= 2 * mask_width_px)
+			& (np.abs(perp_from_centerline) <= 4 * mask_width_px) & valid
+		)
 		profile.append(np.percentile(smoothed[core], 75) if np.any(core) else np.nan)
 		background.append(np.percentile(smoothed[side], 75) if np.any(side) else np.nan)
 
@@ -291,7 +456,7 @@ def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, 
 		left=background_fallback + mask_threshold_offset,
 		right=background_fallback + mask_threshold_offset,
 	)
-	corridor = (along >= 0) & (along <= tail_length_px) & (np.abs(perp) <= mask_width_px) & valid
+	corridor = (along >= 0) & (along <= tail_length_px) & (np.abs(perp_from_centerline) <= mask_width_px) & valid
 	binary = corridor & (smoothed >= local_threshold)
 	seed = (dx * dx + dy * dy) <= seed_radius_px ** 2
 	labeled, _ = label(binary)
@@ -302,11 +467,14 @@ def build_tail_mask(log10_hst, valid, pixel_km, smooth_sigma, search_length_km, 
 
 	metadata = {
 		"nucleus_rc": (int(cy), int(cx)),
+		"centerline_mode": centerline_mode,
 		"angle_deg": float(np.degrees(angle)),
 		"tail_length_km": float(tail_length_px * pixel_km),
 		"mask_width_km": float(mask_width_px * pixel_km),
 		"seed_radius_km": float(seed_radius_px * pixel_km),
 	}
+	if trace_metadata is not None:
+		metadata.update(trace_metadata)
 	return tail_mask_2d.ravel(), tail_mask_2d, seed, metadata
 
 
@@ -375,14 +543,23 @@ def process_one(day_code, fits_path, output_dir, args):
 		mask_threshold_offset=args.mask_threshold_offset,
 		seed_radius_km=args.seed_radius_km,
 		dilation_iterations=args.dilation_iterations,
+		centerline_mode=args.centerline_mode,
+		inner_angle_length_km=args.inner_angle_length_km,
+		trace_start_km=args.trace_start_km,
+		trace_stop_km=args.trace_stop_km,
+		trace_bin_size_km=args.trace_bin_size_km,
+		trace_half_width_km=args.trace_half_width_km,
+		trace_offset_samples=args.trace_offset_samples,
+		centerline_smooth_bins=args.centerline_smooth_bins,
+		centerline_min_contrast=args.centerline_min_contrast,
 	)
 	mask_no_nucleus_2d = mask_2d & ~seed_2d
 	mask_no_nucleus_1d = mask_no_nucleus_2d.ravel()
 
 	mask_path = os.path.join(output_dir, f"{day_code}_tail_mask.npy")
-	mask_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_mask_NuclRm.npy")
 	overlay_path = os.path.join(output_dir, f"{day_code}_tail_overlay.png")
 	masked_path = os.path.join(output_dir, f"{day_code}_tail_mask.png")
+	mask_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_mask_NuclRm.npy")
 	overlay_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_overlay_NuclRm.png")
 	masked_no_nucleus_path = os.path.join(output_dir, f"{day_code}_tail_mask_NuclRm.png")
 	metadata_path = os.path.join(output_dir, f"{day_code}_tail_mask_metadata.json")
