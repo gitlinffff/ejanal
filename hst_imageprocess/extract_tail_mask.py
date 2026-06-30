@@ -30,9 +30,9 @@ Direct-file usage example:
     --output-root workspace/tail_mask_outputs \
 		--search-length-km 6000.0
 	python extract_tail_mask.py \
-			--day-codes day_83.77 day_131.29 \
+			--day-codes day_83.77 \
 			--hst-root /Users/linfel/didymos/hst_raw_JianyangLi \
-			--output-root /Users/linfel/didymos/longterm_anal \
+			--output-root /Users/linfel/didymos/mask_test \
 			--search-width-km 150 \
 			--mask-threshold-offset 0.15 \
 			--contrast-threshold 0.20 \
@@ -43,7 +43,13 @@ Direct-file usage example:
 
 def parse_args():
 	parser = argparse.ArgumentParser(
-		description="Extract 1D comet tail masks from one or more HST FITS files."
+		description=(
+			"Extract comet tail masks from one or more HST FITS files. The algorithm smooths "
+			"the log10 image, finds the nucleus as the brightest smoothed pixel, scans trial "
+			"tail angles, estimates a background profile from side bands, thresholds a tail "
+			"corridor, and keeps the connected thresholded component attached to the nucleus seed."
+		),
+		formatter_class=argparse.ArgumentDefaultsHelpFormatter,
 	)
 	parser.add_argument(
 		"--day-codes",
@@ -54,29 +60,127 @@ def parse_args():
 	parser.add_argument(
 		"--fits-files",
 		nargs="*",
-		help="Optional explicit FITS file paths. Must be omitted, length 1, or match --day-codes.",
+		help=(
+			"Optional explicit FITS file paths. Omit this to resolve paths from --hst-root and "
+			"day_hstfile_mapping. If supplied, its length must be 1 for one day code or match "
+			"--day-codes."
+		),
 	)
 	parser.add_argument(
 		"--hst-root",
 		default=None,
-		help="Root directory prepended to day_hstfile_mapping when --fits-files is omitted.",
+		help=(
+			"Root directory prepended to the mapped FITS filename in day_hstfile_mapping when "
+			"--fits-files is omitted."
+		),
 	)
 	parser.add_argument(
 		"--output-root",
 		required=True,
 		help="Root directory. Outputs are written under <output-root>/<day-code>.",
 	)
-	parser.add_argument("--smooth-sigma", type=float, default=1.5)
-	parser.add_argument("--search-length-km", type=float, default=25000.0)
-	parser.add_argument("--search-width-km", type=float, default=150.0)
-	parser.add_argument("--mask-width-km", type=float, default=140.0)
-	parser.add_argument("--radial-start-km", type=float, default=60.0)
-	parser.add_argument("--angle-samples", type=int, default=361)
-	parser.add_argument("--bin-size-km", type=float, default=125.0)
-	parser.add_argument("--contrast-threshold", type=float, default=0.20)
-	parser.add_argument("--mask-threshold-offset", type=float, default=0.15)
-	parser.add_argument("--seed-radius-km", type=float, default=40.0)
-	parser.add_argument("--dilation-iterations", type=int, default=2)
+	parser.add_argument(
+		"--smooth-sigma",
+		type=float,
+		default=1.5,
+		help=(
+			"Gaussian smoothing sigma in image pixels before angle search and thresholding. "
+			"Larger values suppress pixel noise but can blur narrow tail structure."
+		),
+	)
+	parser.add_argument(
+		"--search-length-km",
+		type=float,
+		default=25000.0,
+		help=(
+			"Maximum distance from the nucleus, in km, used for tail-angle scoring and radial "
+			"profile bins. If no active contrast bins are found, this becomes the mask length."
+		),
+	)
+	parser.add_argument(
+		"--search-width-km",
+		type=float,
+		default=150.0,
+		help=(
+			"Half-width, in km, of the cross-tail strip sampled during angle estimation. "
+			"Wider strips make the angle score less sensitive to a narrow centerline."
+		),
+	)
+	parser.add_argument(
+		"--mask-width-km",
+		type=float,
+		default=140.0,
+		help=(
+			"Half-width, in km, of the final tail corridor. Pixels must fall within this "
+			"cross-tail distance to be included; side background bands are sampled from "
+			"2 to 4 times this width."
+		),
+	)
+	parser.add_argument(
+		"--radial-start-km",
+		type=float,
+		default=60.0,
+		help=(
+			"Inner radius, in km, where angle scoring starts. Increasing this ignores the "
+			"nucleus-dominated core when choosing the tail direction."
+		),
+	)
+	parser.add_argument(
+		"--angle-samples",
+		type=int,
+		default=361,
+		help=(
+			"Number of uniformly spaced trial angles over [-pi, pi) used to choose the tail "
+			"direction. Larger values give finer angular resolution at higher cost."
+		),
+	)
+	parser.add_argument(
+		"--bin-size-km",
+		type=float,
+		default=125.0,
+		help=(
+			"Radial bin size, in km, for estimating the along-tail profile and side-band "
+			"background. Larger bins make the tail-length decision smoother but less local."
+		),
+	)
+	parser.add_argument(
+		"--contrast-threshold",
+		type=float,
+		default=0.20,
+		help=(
+			"Minimum smoothed log10 tail-minus-background contrast for a radial bin to count "
+			"as active. The last active bin sets the outer tail length."
+		),
+	)
+	parser.add_argument(
+		"--mask-threshold-offset",
+		type=float,
+		default=0.15,
+		help=(
+			"Offset added to the interpolated side-band background profile in log10 units. "
+			"Pixels inside the corridor are selected only if the smoothed image is above "
+			"background plus this offset."
+		),
+	)
+	parser.add_argument(
+		"--seed-radius-km",
+		type=float,
+		default=40.0,
+		help=(
+			"Radius, in km, of the nucleus seed region. After thresholding, only connected "
+			"components touching this seed are kept, and the seed itself is included in the "
+			"full mask before the no-nucleus mask is derived."
+		),
+	)
+	parser.add_argument(
+		"--dilation-iterations",
+		type=int,
+		default=2,
+		help=(
+			"Number of binary dilation iterations applied to the connected tail component, "
+			"clipped back to the final corridor. Larger values slightly expand/fill the mask."
+		),
+	)
 	return parser.parse_args()
 
 
