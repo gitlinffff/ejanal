@@ -1,4 +1,4 @@
-"""Sweep spacing-aware first-derivative regularization for HST day 64.44."""
+"""Sweep spacing-aware first-derivative regularization for HST day 83.77."""
 
 from pathlib import Path
 
@@ -10,8 +10,8 @@ import plot_wrl_auto_summary_weighted as plot
 
 
 ROOT = Path("/Users/linfel/um_research/didymos")
-DAY_CODE = "day_78.65"
-START = 370
+DAY_CODE = "day_83.77"
+START = 360
 STOPS = (480, 490, 500)
 STEPS = (8, 4, 2, 1)
 LAMBDA_FIRST_VALUES = (0.02, 0.03, 0.05, 0.08, 0.1, 0.13)
@@ -20,7 +20,7 @@ TILE_HEIGHT = 930
 
 HST_FILE = ROOT / "hst_raw_JianyangLi" / fit.day_hstfile_mapping[DAY_CODE]
 SIMULATION_DIR = ROOT / "data_high_longterm_snapshot_data" / f"{DAY_CODE}_interp"
-ROI_FILE = ROOT / "longterm_anal" / DAY_CODE / "D02_day_78.65_tail_mask_NuclRm.npy"
+ROI_FILE = ROOT / "longterm_anal" / DAY_CODE / "mask_auto" / f"{DAY_CODE}_tail_mask_NuclRm.npy"
 LONGTERM_DIR = ROOT / "longterm_anal"
 
 
@@ -63,7 +63,7 @@ def make_lambda_comparison():
 
 	summary_dir = LONGTERM_DIR / f"{DAY_CODE}_AutoMask_NuclRm_LogFit_Reg_Lam1_Sweep"
 	summary_dir.mkdir(parents=True, exist_ok=True)
-	path = summary_dir / "wrl_370-500_lambda1_by_step_montage.png"
+	path = summary_dir / "wr_360-500_lambda1_by_step_montage.png"
 	canvas.save(path)
 	return path
 
