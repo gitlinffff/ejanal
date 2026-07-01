@@ -5,8 +5,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 import fit_image_regularize_summary as fit
-import make_wrl_montage as montage
-import plot_wrl_auto_summary_weighted as plot
+import make_wr_montage as montage
+import plot_wr_auto_summary_weighted as plot
 
 
 ROOT = Path("/Users/linfel/um_research/didymos")
@@ -75,7 +75,7 @@ def make_lambda2_comparison():
 		f"Lam1_{value_label(LAMBDA_FIRST)}_Lam2_Sweep"
 	)
 	summary_dir.mkdir(parents=True, exist_ok=True)
-	path = summary_dir / "wrl_370-500_lambda2_by_step_montage.png"
+	path = summary_dir / "wr_370-500_lambda2_by_step_montage.png"
 	canvas.save(path)
 	return path
 
