@@ -51,7 +51,7 @@ def plot_fitted_image(I_fit, pixel_km, vmin, output_name):
 	pc = plt.pcolormesh(X, Y, log10_fit, cmap='cividis', shading='auto', vmin=vmin, vmax=-2)#np.nanmax(log10_fit))
 	plt.xlabel('Projected X [km]')
 	plt.ylabel('Projected Y [km]')
-	#plt.title('Artificial Mimic HST Image')
+	plt.title('Synthetic Image \n HST Viewing Geometry')
 	plt.grid(True, linestyle='--', linewidth=0.1, color='red', alpha=0.7)
 	plt.gca().set_aspect('equal', adjustable='box')
 

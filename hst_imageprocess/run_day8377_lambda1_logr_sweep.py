@@ -5,13 +5,13 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 import fit_image_regularize_summary as fit
-import make_wrl_montage as montage
-import plot_wrl_auto_summary_weighted as plot
+import make_wr_montage as montage
+import plot_wr_auto_summary_weighted as plot
 
 
 ROOT = Path("/Users/linfel/um_research/didymos")
-DAY_CODE = "day_83.77"
-START = 360
+DAY_CODE = "day_131.29"
+START = 345
 STOPS = (480, 490, 500)
 STEPS = (8, 4, 2, 1)
 LAMBDA_FIRST_VALUES = (0.02, 0.03, 0.05, 0.08, 0.1, 0.13)
@@ -32,7 +32,7 @@ def output_dir(value):
 	return LONGTERM_DIR / f"{DAY_CODE}_AutoMask_NuclRm_LogFit_Reg_Lam1_{lambda_label(value)}"
 
 
-def make_lambda_comparison():
+def make_lambda_comparison(stop):
 	padding = 18
 	title_height = 42
 	steps = (1, 2, 4, 8)
@@ -52,7 +52,7 @@ def make_lambda_comparison():
 			y0 = padding + row * (TILE_HEIGHT + title_height + padding)
 			label = f"lambda1={lambda_label(value)}  step{step}" if col == 0 else f"step{step}"
 			draw.text((x0, y0), label, font=font, fill=(0, 0, 0))
-			path = parent / f"{DAY_CODE}_{START}-500_step{step}" / "w_r.png"
+			path = parent / f"{DAY_CODE}_{START}-{stop}_step{step}" / "w_r.png"
 			with Image.open(path) as image:
 				resized = montage.resize_to_tile(image, TILE_WIDTH, TILE_HEIGHT)
 			canvas.paste(
@@ -63,7 +63,7 @@ def make_lambda_comparison():
 
 	summary_dir = LONGTERM_DIR / f"{DAY_CODE}_AutoMask_NuclRm_LogFit_Reg_Lam1_Sweep"
 	summary_dir.mkdir(parents=True, exist_ok=True)
-	path = summary_dir / "wr_360-500_lambda1_by_step_montage.png"
+	path = summary_dir / f"wr_{START}-{stop}_lambda1_by_step_montage.png"
 	canvas.save(path)
 	return path
 
@@ -95,7 +95,8 @@ def main():
 		plot.process_base_dir(str(parent))
 		montage.process_parent(parent, TILE_WIDTH, TILE_HEIGHT)
 
-	print(f"Lambda comparison montage: {make_lambda_comparison()}")
+	for stop in STOPS:
+		print(f"Lambda comparison montage: {make_lambda_comparison(stop)}")
 
 
 if __name__ == "__main__":

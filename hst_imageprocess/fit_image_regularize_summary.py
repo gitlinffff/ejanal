@@ -20,14 +20,14 @@ from render_synthetic import plot_fitted_image
 # -----------------------------
 # User-adjustable regularization
 # -----------------------------
-REGULARIZATION_MODE = "both"
+REGULARIZATION_MODE = None
 # Options:
 # None
 # "first_difference_log_weight"
 # "second_difference_log_weight"
 # "both"
 
-REG_LAMBDA_FIRST = 0.02
+REG_LAMBDA_FIRST = 0.0
 REG_LAMBDA_SECOND = 0.0
 REG_WEIGHT_FLOOR = 1e-30
 # Lambdas scale derivative penalties integrated over x = log10(radius), so retune them after changing grids.
