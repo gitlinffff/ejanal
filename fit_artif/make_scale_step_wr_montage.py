@@ -43,10 +43,15 @@ def resize_to_fit(image, width, height):
 
 
 def make_montage(roi_dir, steps, output_name, tile_width, tile_height, scale_glob="artif_scale*"):
-	scale_dirs = sorted(
-		[path for path in roi_dir.glob(scale_glob) if path.is_dir()],
-		key=numeric_suffix_key,
-	)
+	if isinstance(scale_glob, (str, Path)):
+		scale_dirs = sorted(
+			[path for path in roi_dir.glob(str(scale_glob)) if path.is_dir()],
+			key=numeric_suffix_key,
+		)
+	else:
+		scale_dirs = []
+		for pattern in scale_glob:
+			scale_dirs.extend(path for path in roi_dir.glob(str(pattern)) if path.is_dir())
 	if not scale_dirs:
 		raise FileNotFoundError(f"No folders matching {scale_glob!r} found under {roi_dir}")
 
