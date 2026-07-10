@@ -18,11 +18,11 @@ if str(SCRIPT_DIR) not in sys.path:
 if str(EJANAL_DIR) not in sys.path:
 	sys.path.insert(0, str(EJANAL_DIR))
 
-from create_artif import extract_background_noise, make_background_noise_map
+from create_artif import extract_background_noise
 
 
 DEFAULT_HST_PATH = "/Users/linfel/didymos/hst_raw_JianyangLi/16674/stack_31_long.fits"
-DEFAULT_OUTPUT_DIR = "/Users/linfel/didymos/test_tail_extraction/background_noise_compare"
+DEFAULT_OUTPUT_DIR ="/Users/linfel/didymos/test_tail_extraction/background_noise_compare_1"
 
 
 def load_hst_data(hst_path):
@@ -49,19 +49,42 @@ def check_hst_data(data, header):
 	return checks
 
 
-def robust_background_mask(data, clip_sigma):
-	finite = data[np.isfinite(data)]
-	if finite.size == 0:
-		raise ValueError("No finite pixels found.")
-
-	background_level = float(np.median(finite))
-	mad = float(np.median(np.abs(finite - background_level)))
-	robust_sigma = float(1.4826 * mad)
-	if robust_sigma == 0.0:
-		mask = np.isfinite(data)
-	else:
-		mask = np.isfinite(data) & (np.abs(data - background_level) <= clip_sigma * robust_sigma)
-	return mask, background_level, mad, robust_sigma
+def extract_background_noise(reference_hst_path, clip_sigma=3.0):
+  """Estimate background level robustly and return centered noise samples."""
+  with fits.open(reference_hst_path) as hdul:
+    reference_data = np.asarray(hdul[0].data, dtype=float)
+    
+  finite_data = reference_data[np.isfinite(reference_data)]
+  if finite_data.size == 0:
+    raise ValueError(f"No finite pixels found in reference HST image: {reference_hst_path}")
+    
+  background_level = float(np.median(finite_data))
+  mad = float(np.median(np.abs(finite_data - background_level)))
+  robust_sigma = float(1.4826 * mad)
+  if robust_sigma == 0.0:
+    background_mask = np.isfinite(reference_data)
+  else:
+    background_mask = np.isfinite(reference_data) & (np.abs(reference_data - background_level) <= clip_sigma * robust_sigma)
+  
+  noise_samples = reference_data[background_mask] - background_level
+  noise_samples = noise_samples[np.isfinite(noise_samples)]
+  if noise_samples.size == 0:
+    raise ValueError(f"Unable to extract background-noise samples from {reference_hst_path}")
+      
+  stats = {
+    "background_level": background_level,
+    "mad": mad,
+    "robust_sigma": robust_sigma,
+    "clip_sigma": float(clip_sigma),
+    "background_mask": background_mask,
+    "background_region_pixels": int(background_mask.sum()),
+    "noise_sample_mean": float(np.mean(noise_samples)),
+    "noise_sample_std": float(np.std(noise_samples)),
+    "noise_sample_min": float(np.min(noise_samples)),
+    "noise_sample_max": float(np.max(noise_samples)),
+  }   
+  stats.update(summarize_array(reference_data, "noise_reference_hst"))
+  return stats, noise_samples
 
 
 def method1_learn_background_noise(hst_path, data, clip_sigma, rng_seed=0):
@@ -73,8 +96,6 @@ def method1_learn_background_noise(hst_path, data, clip_sigma, rng_seed=0):
 	background_level = stats["background_level"]
 	mad = stats["mad"]
 	robust_sigma = stats["robust_sigma"]
-	mask, _, _, _ = robust_background_mask(data, clip_sigma)
-	sampled_map = make_background_noise_map(noise_samples, background_level, data.shape, noise_scale=1.0, rng_seed=rng_seed)
 
 	return {
 		"method": "method1_robust_median_mad",
@@ -82,12 +103,10 @@ def method1_learn_background_noise(hst_path, data, clip_sigma, rng_seed=0):
 		"background_level": background_level,
 		"mad": mad,
 		"robust_sigma_1p4826_mad": robust_sigma,
-		"noise_mean": float(np.mean(noise_samples)),
-		"noise_std": float(np.std(noise_samples)),
-		"sampled_map_mean": float(np.mean(sampled_map)),
-		"sampled_map_std": float(np.std(sampled_map)),
+		"noise_mean": stats["noise_sample_mean"],
+		"noise_std": stats["noise_sample_std"],
 		"captured_stdout": "",
-		"mask": mask,
+		"mask": stats["background_mask"],
 		"noise_samples": noise_samples,
 	}
 
