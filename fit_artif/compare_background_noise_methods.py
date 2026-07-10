@@ -1,6 +1,4 @@
 import argparse
-import os
-import sys
 from pathlib import Path
 
 import matplotlib
@@ -9,16 +7,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from astropy.io import fits
-
-
-SCRIPT_DIR = Path(__file__).resolve().parent
-EJANAL_DIR = SCRIPT_DIR.parent
-if str(SCRIPT_DIR) not in sys.path:
-	sys.path.insert(0, str(SCRIPT_DIR))
-if str(EJANAL_DIR) not in sys.path:
-	sys.path.insert(0, str(EJANAL_DIR))
-
-from create_artif import extract_background_noise
 
 
 DEFAULT_HST_PATH = "/Users/linfel/didymos/hst_raw_JianyangLi/16674/stack_31_long.fits"
@@ -49,64 +37,38 @@ def check_hst_data(data, header):
 	return checks
 
 
-def extract_background_noise(reference_hst_path, clip_sigma=3.0):
-  """Estimate background level robustly and return centered noise samples."""
-  with fits.open(reference_hst_path) as hdul:
-    reference_data = np.asarray(hdul[0].data, dtype=float)
-    
-  finite_data = reference_data[np.isfinite(reference_data)]
-  if finite_data.size == 0:
-    raise ValueError(f"No finite pixels found in reference HST image: {reference_hst_path}")
-    
-  background_level = float(np.median(finite_data))
-  mad = float(np.median(np.abs(finite_data - background_level)))
-  robust_sigma = float(1.4826 * mad)
-  if robust_sigma == 0.0:
-    background_mask = np.isfinite(reference_data)
-  else:
-    background_mask = np.isfinite(reference_data) & (np.abs(reference_data - background_level) <= clip_sigma * robust_sigma)
-  
-  noise_samples = reference_data[background_mask] - background_level
-  noise_samples = noise_samples[np.isfinite(noise_samples)]
-  if noise_samples.size == 0:
-    raise ValueError(f"Unable to extract background-noise samples from {reference_hst_path}")
-      
-  stats = {
-    "background_level": background_level,
-    "mad": mad,
-    "robust_sigma": robust_sigma,
-    "clip_sigma": float(clip_sigma),
-    "background_mask": background_mask,
-    "background_region_pixels": int(background_mask.sum()),
-    "noise_sample_mean": float(np.mean(noise_samples)),
-    "noise_sample_std": float(np.std(noise_samples)),
-    "noise_sample_min": float(np.min(noise_samples)),
-    "noise_sample_max": float(np.max(noise_samples)),
-  }   
-  stats.update(summarize_array(reference_data, "noise_reference_hst"))
-  return stats, noise_samples
-
-
 def method1_learn_background_noise(hst_path, data, clip_sigma, rng_seed=0):
 	"""
-	Method 1: use create_artif's robust background/noise extractor and report the
-	median/MAD statistics used by that implementation.
+	Method 1: estimate the background level robustly with the same median/MAD
+	method used by create_artif's background-noise extraction.
 	"""
-	stats, noise_samples = extract_background_noise(hst_path, clip_sigma)
-	background_level = stats["background_level"]
-	mad = stats["mad"]
-	robust_sigma = stats["robust_sigma"]
+	finite_data = data[np.isfinite(data)]
+	if finite_data.size == 0:
+		raise ValueError(f"No finite pixels found in reference HST image: {hst_path}")
+
+	background_level = float(np.median(finite_data))
+	mad = float(np.median(np.abs(finite_data - background_level)))
+	robust_sigma = float(1.4826 * mad)
+	if robust_sigma == 0.0:
+		background_mask = np.isfinite(data)
+	else:
+		background_mask = np.isfinite(data) & (np.abs(data - background_level) <= clip_sigma * robust_sigma)
+
+	noise_samples = data[background_mask] - background_level
+	noise_samples = noise_samples[np.isfinite(noise_samples)]
+	if noise_samples.size == 0:
+		raise ValueError(f"Unable to extract background-noise samples from {hst_path}")
 
 	return {
 		"method": "method1_robust_median_mad",
-		"background_region_pixels": stats["background_region_pixels"],
+		"background_region_pixels": int(background_mask.sum()),
 		"background_level": background_level,
 		"mad": mad,
 		"robust_sigma_1p4826_mad": robust_sigma,
-		"noise_mean": stats["noise_sample_mean"],
-		"noise_std": stats["noise_sample_std"],
+		"noise_mean": float(np.mean(noise_samples)),
+		"noise_std": float(np.std(noise_samples)),
 		"captured_stdout": "",
-		"mask": stats["background_mask"],
+		"mask": background_mask,
 		"noise_samples": noise_samples,
 	}
 
