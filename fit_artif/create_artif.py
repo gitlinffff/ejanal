@@ -218,6 +218,7 @@ def extract_background_noise(reference_hst_path, clip_sigma=3.0):
 		"mad": mad,
 		"robust_sigma": robust_sigma,
 		"clip_sigma": float(clip_sigma),
+		"background_mask": background_mask,
 		"background_region_pixels": int(background_mask.sum()),
 		"noise_sample_mean": float(np.mean(noise_samples)),
 		"noise_sample_std": float(np.std(noise_samples)),

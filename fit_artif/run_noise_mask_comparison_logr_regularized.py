@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import fit_image_regularize_summary as fit
-import plot_wrl_auto_summary_weighted as plot
-from make_scale_step_wrl_montage import make_montage
+import plot_wr_fit_slope as plot
+from make_scale_step_wr_montage import make_montage
 
 
 ROOT = Path("/Users/linfel/um_research/didymos")
@@ -18,7 +18,7 @@ ARTIFICIAL_ROOT = ROOT / "test_tail_extraction" / f"{DAY_CODE}_artif_Noise_BGfix
 DATA_DIR = ARTIFICIAL_ROOT / f"{DAY_CODE}_{START}-{STOP}_step1"
 SIMULATION_DIR = ROOT / "data_high_longterm_snapshot_data" / f"{DAY_CODE}_interp"
 TRUE_REFERENCE = DATA_DIR / "w_r.csv"
-OUTPUT_ROOT = ARTIFICIAL_ROOT / "fits_regularized_logr_lam1_0.02"
+OUTPUT_ROOT = ARTIFICIAL_ROOT / "fits_regularized_logr_lam2_7e-5"
 ROI_FILES = {
 	"auto_mask": ROOT / "test_tail_extraction" / DAY_CODE / "mask_auto" / "tail_mask_NuclRm.npy",
 	"polygon_mask": ROOT / "test_tail_extraction" / DAY_CODE / "mask_polyclip" / "tail_mask_polyclip.npy",
@@ -26,9 +26,9 @@ ROI_FILES = {
 
 
 def main():
-	fit.REGULARIZATION_MODE = "first_difference_log_weight"
-	fit.REG_LAMBDA_FIRST = 0.02
-	fit.REG_LAMBDA_SECOND = 0.0
+	fit.REGULARIZATION_MODE = "second_difference_log_weight"
+	fit.REG_LAMBDA_FIRST = 0.0
+	fit.REG_LAMBDA_SECOND = 7e-5
 	plot.TRUE_REFERENCE = str(TRUE_REFERENCE)
 
 	for roi_name, roi_file in ROI_FILES.items():
@@ -57,7 +57,7 @@ def main():
 		make_montage(
 			roi_dir=roi_output,
 			steps=(1, 2, 4, 8),
-			output_name="wrl_scale_by_step_montage.png",
+			output_name="wr_scale_by_step_montage.png",
 			tile_width=1200,
 			tile_height=930,
 		)

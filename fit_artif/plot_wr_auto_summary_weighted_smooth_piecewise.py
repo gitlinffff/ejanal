@@ -1,1 +1,0 @@
-../hst_imageprocess/plot_wr_auto_summary_weighted_smooth_piecewise.py
