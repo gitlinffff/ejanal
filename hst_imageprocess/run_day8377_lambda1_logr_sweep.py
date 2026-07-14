@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw
 
 import fit_image_regularize_summary as fit
 import make_wr_montage as montage
-import plot_wr_auto_summary_weighted as plot
+import plot_wr_fit_slope as plot
 
 
 ROOT = Path("/Users/linfel/um_research/didymos")

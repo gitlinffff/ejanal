@@ -6,15 +6,15 @@ from PIL import Image, ImageDraw
 
 import fit_image_regularize_summary as fit
 import make_wr_montage as montage
-import plot_wr_auto_summary_weighted as plot
+import plot_wr_fit_slope as plot
 
 
 ROOT = Path("/Users/linfel/um_research/didymos")
-DAY_CODE = "day_64.44"
-START = 370
+DAY_CODE = "day_131.29"
+START = 345
 STOPS = (480, 490, 500)
 STEPS = (8, 4, 2, 1)
-LAMBDA_SECOND_VALUES = (0.0, 1e-8, 1e-7, 1e-6, 1e-5, 3e-5, 7e-5, 1e-4)
+LAMBDA_SECOND_VALUES = (0.0, 1e-6, 1e-5, 3e-5, 7e-5, 1e-4)
 TILE_WIDTH = 1200
 TILE_HEIGHT = 930
 

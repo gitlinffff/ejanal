@@ -2,6 +2,7 @@ import glob
 import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
@@ -16,6 +17,7 @@ from scipy.optimize import least_squares
 # -----------------------------
 MIN_TOTAL_FIT_POINTS = 8
 SMOOTH_TRANSITION_TAU = 0.01    # fixed logistic transition width in log10(radius)
+CONTINUITY_PENALTY = 500.0        # soft penalty on the log10(weight) gap at transition
 EDGE_TRANSITION_FRACTION = 0.05 # transition closer than this to an edge is single-like
 SUMMARY_FILENAME = "w_r_fit_summary.csv"
 PLOT_FILENAME = "w_r.png"
@@ -34,7 +36,11 @@ class SmoothPiecewiseFit:
 	slope1_err: float
 	slope2_err: float
 	chi2: float
+	chi2_data: float
+	chi2_gap: float
 	reduced_chi2: float
+	continuity_gap_log_weight: float
+	continuity_gap_residual: float
 	n_points: int
 	dof: int
 	model: str
@@ -71,6 +77,12 @@ def smooth_piecewise_model(log_radius, params, tau=SMOOTH_TRANSITION_TAU):
 	return (1.0 - s) * (k1 * log_radius + b1) + s * (k2 * log_radius + b2)
 
 
+def continuity_gap(params):
+	"""Log10(weight) jump between the two fitted lines at the transition."""
+	k1, b1, k2, b2, xt = params
+	return (k1 * xt + b1) - (k2 * xt + b2)
+
+
 def weighted_log_line_initial_guess(log_radius, log_weights, log_weight_err):
 	A = np.column_stack([log_radius, np.ones_like(log_radius)])
 	inv_var = 1.0 / log_weight_err**2
@@ -102,7 +114,11 @@ def fit_smooth_piecewise(radius, weights, errors, tau=SMOOTH_TRANSITION_TAU):
 
 	n = len(log_r)
 	if n < 5:
-		return SmoothPiecewiseFit(np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.inf, np.inf, n, 0, "failed", False, "too few points")
+		return SmoothPiecewiseFit(
+			np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan,
+			np.inf, np.inf, np.inf, np.inf, np.nan, np.nan, n, 0,
+			"failed", False, "too few points",
+		)
 
 	p0 = initial_piecewise_guess(log_r, log_w, log_w_err)
 	x_min = float(np.min(log_r))
@@ -111,11 +127,20 @@ def fit_smooth_piecewise(radius, weights, errors, tau=SMOOTH_TRANSITION_TAU):
 	lower = [-np.inf, -np.inf, -np.inf, -np.inf, x_min - x_span]
 	upper = [np.inf, np.inf, np.inf, np.inf, x_max + x_span]
 
-	def residual(params):
+	def data_residual(params):
 		return (log_w - smooth_piecewise_model(log_r, params, tau)) / log_w_err
 
+	def residual(params):
+		gap_residual = np.sqrt(CONTINUITY_PENALTY) * continuity_gap(params)
+		return np.r_[data_residual(params), gap_residual]
+
 	result = least_squares(residual, p0, bounds=(lower, upper), max_nfev=20000)
-	chi2 = float(np.sum(result.fun**2))
+	data_fun = data_residual(result.x)
+	gap = float(continuity_gap(result.x))
+	gap_residual = float(np.sqrt(CONTINUITY_PENALTY) * gap)
+	chi2_data = float(np.sum(data_fun**2))
+	chi2_gap = float(gap_residual**2)
+	chi2 = chi2_data + chi2_gap
 	dof = max(n - 5, 0)
 	reduced_chi2 = chi2 / dof if dof > 0 else np.inf
 
@@ -140,7 +165,11 @@ def fit_smooth_piecewise(radius, weights, errors, tau=SMOOTH_TRANSITION_TAU):
 		slope1_err=float(np.sqrt(max(cov[0, 0], 0.0))) if np.isfinite(cov[0, 0]) else np.nan,
 		slope2_err=float(np.sqrt(max(cov[2, 2], 0.0))) if np.isfinite(cov[2, 2]) else np.nan,
 		chi2=chi2,
+		chi2_data=chi2_data,
+		chi2_gap=chi2_gap,
 		reduced_chi2=float(reduced_chi2),
+		continuity_gap_log_weight=gap,
+		continuity_gap_residual=gap_residual,
 		n_points=n,
 		dof=dof,
 		model=model,
@@ -215,7 +244,12 @@ def build_summary_row(wdir, fit_radius, fit):
 			"n_valid": fit.n_points,
 			"n_fit": fit.n_points,
 			"tau_log10_radius": SMOOTH_TRANSITION_TAU,
+			"continuity_penalty": CONTINUITY_PENALTY,
+			"continuity_gap_log_weight": fit.continuity_gap_log_weight,
+			"continuity_gap_residual": fit.continuity_gap_residual,
 			"chi2": fit.chi2,
+			"chi2_data": fit.chi2_data,
+			"chi2_gap": fit.chi2_gap,
 			"reduced_chi2": fit.reduced_chi2,
 			"fit_success": fit.success,
 			"fit_message": fit.message,
@@ -399,13 +433,17 @@ def plot_smooth_transition_test():
 	return fig, ax
 
 
-
 if __name__ == "__main__":
 	#BASE_DIR = "/Users/linfel/didymos/longterm_anal/day_64.44_AutoMask_NuclRm_LogFit_Reg_Lam1_2.0"
 	#process_base_dir(BASE_DIR)
-	for i in range(6):
-	 BASE_DIR=f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/fits_regularized_logr_lam2_7e-5/auto_mask/artif_scale{i}"
-	 process_base_dir(BASE_DIR)
-	 BASE_DIR=f"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/fits_regularized_logr_lam2_7e-5/polygon_mask/artif_scale{i}"
-	 process_base_dir(BASE_DIR)	
-	
+	ROOT_DIR = Path(
+		"/Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed/fits_scale1_logr_lambda1_sweep"
+	)
+
+	BASE_DIRS = sorted(
+		[path for path in ROOT_DIR.glob("fits_regtest_scale1_lam1_*") if path.is_dir()],
+		key=lambda path: float(path.name.split("lam1_")[-1]),
+	)
+
+	for BASE_DIR in BASE_DIRS:
+		process_base_dir(str(BASE_DIR))	

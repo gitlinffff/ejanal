@@ -7,8 +7,8 @@ from scipy.ndimage import map_coordinates
 
 # --- 1. Load the Image Data (Placeholder) ---
 # Load FITS image
-day_code = "day_14.91"
-hst_file = os.path.join("/home/linfel/linfel_data/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
+day_code = "day_131.29"
+hst_file = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
 
 
 with fits.open(hst_file) as hdul:
@@ -138,7 +138,8 @@ def measure_tail_intensity(image_array, extent):
     plt.figure(figsize=(10, 6))
     
     # Plot the sampled log10(Pixel Value) against distance along the tail
-    plt.loglog(distance_km, intensity_profile, 'r-', linewidth=2)
+    plt.plot(distance_km, intensity_profile, 'r-', linewidth=2)
+    plt.yscale('log')
     plt.xlabel('Log10 Distance Along Tail (km)')
     plt.ylabel('Measured Intensity ($\log_{10}$ Pixel Value)')
     plt.title(f'Intensity Profile Along Selected Tail Axis')
