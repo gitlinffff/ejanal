@@ -1,7 +1,9 @@
 # Fit HST image using Fabio's method for scattering calculation.
 
 import time
+import argparse
 import os, pickle
+import tempfile
 import h5py
 import numpy as np
 from scipy.optimize import least_squares
@@ -11,6 +13,8 @@ try:
 	import miepython as mie
 except ImportError:
 	mie = None
+
+os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "matplotlib"))
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -299,53 +303,50 @@ def regularization_residuals(weights, radius):
 
 	return np.concatenate(residuals)
 
-def data_residuals_logSpace(weights, I_models, I_obs):
+def data_residuals_chi_square(weights, I_models, I_obs, sigma_bg):
 	I_fit = I_models @ weights
-	if np.any(~np.isfinite(I_fit)) or np.any(I_fit <= 0.0):
+	if np.any(~np.isfinite(I_fit)):
 		return np.full_like(I_obs, 1e30)
-	return np.log10(I_obs) - np.log10(I_fit)
+	return (I_obs - I_fit) / sigma_bg
 
-def residuals_logSpace(weights, I_models, I_obs, radius):
-	data_residuals = data_residuals_logSpace(weights, I_models, I_obs)
+def residuals_chi_square(weights, I_models, I_obs, sigma_bg, radius):
+	data_residuals = data_residuals_chi_square(weights, I_models, I_obs, sigma_bg)
 	reg_residuals = regularization_residuals(weights, radius)
 	if reg_residuals.size == 0:
 		return data_residuals
 	return np.concatenate([data_residuals, reg_residuals])
 
-#def residuals_linearSpace(weights, I_models, I_obs):
-#	I_fit = I_models @ weights
-#	return I_obs - I_fit
-
-def prepare_log_fit_inputs(simu, obsr, roi_mask_1d, positive_floor=1e-20):
-	"""Keep only finite, positive observation pixels inside ROI for log-space fitting."""
+def prepare_linear_fit_inputs(simu, obsr, roi_mask_1d):
+	"""Keep finite observation and model pixels inside ROI for linear-intensity fitting."""
 	N_basis = np.shape(simu)[-1]
 	fit_input_X = simu.reshape(-1, N_basis)  # shape: (ny*nx, N_basis)
 	fit_input_Y = obsr.flatten()             # shape: (ny*nx)
 
 	finite_obs = np.isfinite(fit_input_Y)
-	positive_obs = fit_input_Y > positive_floor
 	finite_basis = np.all(np.isfinite(fit_input_X), axis=1)
-	model_supported = np.sum(fit_input_X, axis=1) > 0.0
-	valid_mask = finite_obs & positive_obs & finite_basis & model_supported
+	valid_mask = finite_obs & finite_basis
 
 	if roi_mask_1d.shape != valid_mask.shape:
-		print("Error: ROI mask shape mismatch. Using only finite positive observation mask.")
+		print("Error: ROI mask shape mismatch. Using only finite observation/model mask.")
 		combined_mask = valid_mask
 	else:
 		combined_mask = valid_mask & roi_mask_1d
 
 	return fit_input_X, fit_input_Y, fit_input_X[combined_mask, :], fit_input_Y[combined_mask], combined_mask
 
-def fit_weight(simu, obsr, polygon_mask_1d, radius):
-	# set fitting input X and Y, then keep finite positive observation pixels inside ROI
-	fit_input_X, fit_input_Y, fit_input_X_filtered, fit_input_Y_filtered, combined_mask = prepare_log_fit_inputs(
+def fit_weight(simu, obsr, polygon_mask_1d, radius, sigma_bg):
+	if sigma_bg is None or not np.isfinite(sigma_bg) or sigma_bg <= 0.0:
+		raise ValueError("sigma_bg must be a positive finite background-noise standard deviation.")
+
+	# set fitting input X and Y, then keep finite observation/model pixels inside ROI
+	fit_input_X, fit_input_Y, fit_input_X_filtered, fit_input_Y_filtered, combined_mask = prepare_linear_fit_inputs(
 		simu,
 		obsr,
 		polygon_mask_1d,
 	)
 	N_basis = np.shape(simu)[-1]
 	if fit_input_Y_filtered.size == 0:
-		raise ValueError("No valid finite positive ROI pixels are available for log-space fitting.")
+		raise ValueError("No valid finite ROI pixels are available for linear-intensity fitting.")
 
 	# --- min/max values ---
 	sim_min = np.min(fit_input_X_filtered)
@@ -375,10 +376,10 @@ def fit_weight(simu, obsr, polygon_mask_1d, radius):
 
 	# least square fitting
 	result = least_squares(
-		residuals_logSpace,
+		residuals_chi_square,
 		initial_weights,
 		bounds=(lower_bounds, upper_bounds),
-		args=(fit_input_X_filtered, fit_input_Y_filtered, radius),
+		args=(fit_input_X_filtered, fit_input_Y_filtered, sigma_bg, radius),
 		verbose=1 # Helpful to see the convergence path
 	)
 	final_weights = result.x
@@ -427,6 +428,9 @@ def fit_weight(simu, obsr, polygon_mask_1d, radius):
 	I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
 
 	fit_info = {
+		"fit_space": "linear_intensity",
+		"data_residual_model": "(I_obs - I_fit) / sigma_bg",
+		"sigma_bg": float(sigma_bg),
 		"fit_pixel_count": int(fit_input_Y_filtered.size),
 		"success": bool(result.success),
 		"status": int(result.status),
@@ -454,14 +458,14 @@ def fit_weight(simu, obsr, polygon_mask_1d, radius):
 def fitting_scatterplot(I_fit, obsr, output_dir, roi_flat=None):
 	x_raw = I_fit.flatten()
 	y_raw = obsr.flatten()
-	mask = np.isfinite(x_raw) & np.isfinite(y_raw) & (x_raw > 0.0) & (y_raw > 0.0)
+	mask = np.isfinite(x_raw) & np.isfinite(y_raw)
 	if roi_flat is not None and roi_flat.shape == mask.shape:
 		mask &= roi_flat
 
-	x_data = np.log10(x_raw[mask])
-	y_data = np.log10(y_raw[mask])
+	x_data = x_raw[mask]
+	y_data = y_raw[mask]
 	if x_data.size == 0:
-		print("Warning: no finite positive pixels available for fit scatter plot.", flush=True)
+		print("Warning: no finite pixels available for fit scatter plot.", flush=True)
 		return
 
 	# Find the combined min and max for both axes
@@ -476,16 +480,10 @@ def fitting_scatterplot(I_fit, obsr, output_dir, roi_flat=None):
 
 	bin_edges = np.linspace(axis_min, axis_max, 251)
 
-	# mask 1: Create a mask to find where both I_fit and observation are at their floor value (1e-20)
-	zero_mask = (x_data <= -20) | (y_data <= -20.0)
-	num_zeros = np.sum(zero_mask)
-	x_data_filtered = x_data[~zero_mask]
-	y_data_filtered = y_data[~zero_mask]
-
 	# create 2D histogram for performance of model fit
 	_den, _, _ = np.histogram2d( # particle density of each pixel
-			x_data_filtered,        # x coordinate
-			y_data_filtered,        # y coordinate
+			x_data,        # x coordinate
+			y_data,        # y coordinate
 			bins=[bin_edges, bin_edges],
 			density=False  # Set True if you want normalized density
 	)
@@ -507,8 +505,8 @@ def fitting_scatterplot(I_fit, obsr, output_dir, roi_flat=None):
 	plt.xlim(axis_limits)
 	plt.ylim(axis_limits)
 
-	plt.xlabel("Predicted Intensity (log10)")
-	plt.ylabel("Observed Intensity (log10)")
+	plt.xlabel("Predicted Intensity")
+	plt.ylabel("Observed Intensity")
 	plt.title("Model Fit vs. Observation (Density Plot)")
 	plt.legend(loc="lower right")
 	plt.grid(True, linestyle='--', alpha=0.3)
@@ -620,6 +618,9 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		"",
 		"Least Squares",
 		"-------------",
+		f"fit_space: {fit_info['fit_space']}",
+		f"data_residual_model: {fit_info['data_residual_model']}",
+		f"sigma_bg: {fit_info['sigma_bg']:.8e}",
 		f"success: {fit_info['success']}",
 		f"status: {fit_info['status']}",
 		f"message: {fit_info['message']}",
@@ -657,7 +658,7 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 
 
 def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
-							 start=200, stop=300, step=1, remark="", save_fit_h5=True):
+							 start=200, stop=300, step=1, remark="", save_fit_h5=True, sigma_bg=None):
 	# configure run-specific paths
 	RUN_NUMBERS = range(start, stop+1, step)
 	OUTPUT_DIR=os.path.join(base_output, f"{day_code}_{start}-{stop}")
@@ -677,7 +678,7 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 	print(f"ROI file: {ROI_FILE}", flush=True)
 	
 	# fit the weights
-	weights, errors, I_fit, fit_info = fit_weight(sim_stack, hst_data, roi_flat, radius)
+	weights, errors, I_fit, fit_info = fit_weight(sim_stack, hst_data, roi_flat, radius, sigma_bg)
 	
 	# save the data
 	wr_file = os.path.join(OUTPUT_DIR, 'w_r.csv')
@@ -765,7 +766,17 @@ def constrain_mass(wdir):
 		f.write(f"Total mass:{tot_mass:.4e} kg\n")
 	return tot_mass
 
-def batch_run():
+def parse_args():
+	parser = argparse.ArgumentParser(description="Fit HST image in linear intensity space.")
+	parser.add_argument(
+		"--sigma-bg",
+		type=float,
+		required=True,
+		help="Background-noise standard deviation used in chi-square residuals.",
+	)
+	return parser.parse_args()
+
+def batch_run(sigma_bg):
 	day_code = "day_64.44"
 	start = 370
 	stops = [480, 490, 500]
@@ -785,7 +796,7 @@ def batch_run():
 	HST_FILE = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi/", day_hstfile_mapping[day_code])
 	SIMU_DATA_DIR = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	ROI_FILE = f"/Users/linfel/didymos/longterm_anal/{day_code}/day_64.44_tail_mask_NuclRm.npy"
-	base_output = f"/Users/linfel/didymos/longterm_anal/{day_code}_AutoMask_NuclRm_LogFit_Reg_Lam1_{REG_LAMBDA_FIRST}"
+	base_output = f"/Users/linfel/didymos/longterm_anal/{day_code}_AutoMask_NuclRm_LinearChiSq_Reg_Lam1_{REG_LAMBDA_FIRST}"
 
 	for step in steps:
 		for stop in stops:
@@ -800,9 +811,11 @@ def batch_run():
 				step=step,
 				remark=f"step{step}",
 				save_fit_h5=False,
+				sigma_bg=sigma_bg,
 			)
 
 if __name__ == "__main__":
-	batch_run()
+	args = parse_args()
+	batch_run(args.sigma_bg)
 	#get_HST_image()
 	#constrain_mass()
