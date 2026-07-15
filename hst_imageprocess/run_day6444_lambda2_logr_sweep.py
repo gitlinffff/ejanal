@@ -19,11 +19,11 @@ SAVE_FIT_H5 = True
 TILE_WIDTH = 1200
 TILE_HEIGHT = 930
 
-SIGMA_BG = 3.703416824602608e-07
 
 HST_FILE = ROOT / "hst_raw_JianyangLi" / fit.day_hstfile_mapping[DAY_CODE]
 SIMULATION_DIR = ROOT / "data_high_longterm_snapshot_data" / f"{DAY_CODE}_interp"
 ROI_FILE = ROOT / "longterm_anal" / DAY_CODE / "mask_auto" / f"{DAY_CODE}_tail_mask_NuclRm.npy"
+BG_NOISE_FILE = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_clipsigma_3_iterate" / "background_noise_method_comparison.csv"
 LONGTERM_DIR = ROOT / "longterm_anal"
 
 
@@ -36,6 +36,11 @@ def output_dir(lambda_second):
 		f"{DAY_CODE}_AutoMask_NuclRm_LinearChi2_Reg_"
 		f"Lam2_{value_label(lambda_second)}"
 	)
+
+
+def get_sigma_bg():
+
+	return
 
 
 def make_lambda2_comparison(stop):
@@ -102,7 +107,7 @@ def main():
 					step=step,
 					remark=f"step{step}",
 					save_fit_h5=SAVE_FIT_H5,
-					sigma_bg=SIGMA_BG,
+					sigma_bg=get_sigma_bg(str(BG_NOISE_FILE)),
 				)
 
 		plot.process_base_dir(str(parent))
