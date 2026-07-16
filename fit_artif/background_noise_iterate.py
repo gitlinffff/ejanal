@@ -88,8 +88,6 @@ def method1_learn_background_noise(hst_path, data, clip_sigma, max_iterations=5,
 		previous_level = background_level
 
 	final_background_pixels = data[background_mask]
-	print(background_mask.sum())
-	exit()
 	if final_background_pixels.size == 0:
 		raise ValueError(f"Unable to determine final background mask for {hst_path}")
 	background_level = float(np.median(final_background_pixels))
