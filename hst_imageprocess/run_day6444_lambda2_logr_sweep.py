@@ -1,5 +1,6 @@
 """Sweep spacing-aware second-derivative regularization for HST day 64.44."""
 
+import csv
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -12,7 +13,7 @@ import plot_wr_fit_slope as plot
 ROOT = Path("/Users/linfel/um_research/didymos")
 DAY_CODE = "day_64.44"
 START = 370
-STOPS = [480, 490, 500]
+STOPS = [480, 500]
 STEPS = [2, 1]
 LAMBDA_SECOND_VALUES = [0.0, 1e-6, 1e-5, 3e-5, 7e-5, 1e-4]
 SAVE_FIT_H5 = True
@@ -22,8 +23,8 @@ TILE_HEIGHT = 930
 
 HST_FILE = ROOT / "hst_raw_JianyangLi" / fit.day_hstfile_mapping[DAY_CODE]
 SIMULATION_DIR = ROOT / "data_high_longterm_snapshot_data" / f"{DAY_CODE}_interp"
-ROI_FILE = ROOT / "longterm_anal" / DAY_CODE / "mask_auto" / f"{DAY_CODE}_tail_mask_NuclRm.npy"
-BG_NOISE_FILE = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_clipsigma_3_iterate" / "background_noise_method_comparison.csv"
+ROI_FILE = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_tailmask_1_0.01_2" / "method1_tail_mask_nucleus_removed.npy"
+BG_NOISE_FILE = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_tailmask_1_0.01_2" / "background_noise_method_comparison.csv"
 LONGTERM_DIR = ROOT / "longterm_anal"
 
 
@@ -38,9 +39,16 @@ def output_dir(lambda_second):
 	)
 
 
-def get_sigma_bg():
+def get_sigma_bg(csv_file):
+	with open(csv_file, newline="", encoding="utf-8") as handle:
+		for row in csv.DictReader(handle):
+			if row["method"] == "method1_iterative_robust_median_mad":
+				return float(row["noise_std"])
 
-	return
+	raise ValueError(
+		"Row 'method1_iterative_robust_median_mad' not found in "
+		f"{csv_file}"
+	)
 
 
 def make_lambda2_comparison(stop):
