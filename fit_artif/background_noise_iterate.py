@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 from astropy.io import fits
+from scipy.ndimage import binary_closing, binary_dilation, distance_transform_edt, label
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 EJANAL_DIR = SCRIPT_DIR.parent
@@ -156,6 +158,184 @@ def all_finite_stats(data):
 	}
 
 
+def find_nucleus(signal_mask, central_fraction=0.5):
+	"""Locate the dense comet nucleus while excluding image-edge artifacts."""
+	if signal_mask.ndim != 2 or not signal_mask.any():
+		raise ValueError("signal_mask must be a non-empty 2D Boolean array")
+	if not 0.0 < central_fraction <= 1.0:
+		raise ValueError("central_fraction must be in (0, 1]")
+
+	ny, nx = signal_mask.shape
+	half_y = max(1, int(round(0.5 * central_fraction * ny)))
+	half_x = max(1, int(round(0.5 * central_fraction * nx)))
+	center_y = ny // 2
+	center_x = nx // 2
+	y0, y1 = max(0, center_y - half_y), min(ny, center_y + half_y + 1)
+	x0, x1 = max(0, center_x - half_x), min(nx, center_x + half_x + 1)
+
+	# The nucleus is the thickest signal feature near the tracked image center.
+	# A distance transform is insensitive to isolated bright pixels and thin trails.
+	distance = distance_transform_edt(signal_mask)
+	central_distance = distance[y0:y1, x0:x1]
+	local_y, local_x = np.unravel_index(np.argmax(central_distance), central_distance.shape)
+	nucleus_y = int(y0 + local_y)
+	nucleus_x = int(x0 + local_x)
+	if distance[nucleus_y, nucleus_x] <= 0.0:
+		raise ValueError("No signal pixels found in the central nucleus-search region")
+	return nucleus_y, nucleus_x, float(distance[nucleus_y, nucleus_x])
+
+
+def extract_cometary_tail_mask(signal_mask, central_fraction=0.5, closing_iterations=1,
+								dilation_iterations=1):
+	"""Extract the center-seeded, elongated comet component from a signal mask."""
+	signal_mask = np.asarray(signal_mask, dtype=bool)
+	if closing_iterations < 0 or dilation_iterations < 0:
+		raise ValueError("Tail morphology iteration counts must be non-negative")
+	ny, nx = signal_mask.shape
+	nucleus_y, nucleus_x, nucleus_core_radius = find_nucleus(signal_mask, central_fraction)
+	nucleus_radius = max(2.0, 2.0 * nucleus_core_radius)
+
+	y_idx, x_idx = np.indices(signal_mask.shape)
+	dy = y_idx - nucleus_y
+	dx = x_idx - nucleus_x
+	radius = np.hypot(dy, dx)
+	nucleus_seed = radius <= nucleus_radius
+
+	structure = np.ones((3, 3), dtype=bool)
+	if closing_iterations > 0:
+		bridged = binary_closing(
+			signal_mask,
+			structure=structure,
+			iterations=int(closing_iterations),
+		)
+	else:
+		bridged = signal_mask.copy()
+	labels, component_count = label(bridged, structure=structure)
+	seed_labels, seed_counts = np.unique(labels[nucleus_seed & (labels > 0)], return_counts=True)
+	if seed_labels.size == 0:
+		raise ValueError("No connected signal component intersects the nucleus seed")
+	component_label = int(seed_labels[np.argmax(seed_counts)])
+	component = labels == component_label
+	support = component & signal_mask
+
+	coords = np.column_stack(np.nonzero(support & (radius > 1.5 * nucleus_radius)))
+	if coords.shape[0] < 3:
+		raise ValueError("Too few non-nucleus pixels to estimate the tail direction")
+	offsets = coords - np.array([nucleus_y, nucleus_x])
+	covariance = np.cov(offsets, rowvar=False)
+	eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+	axis_y, axis_x = eigenvectors[:, np.argmax(eigenvalues)]
+
+	projection = offsets[:, 0] * axis_y + offsets[:, 1] * axis_x
+	positive_extent = float(np.percentile(projection[projection > 0], 99.5)) if np.any(projection > 0) else 0.0
+	negative_extent = float(-np.percentile(projection[projection < 0], 0.5)) if np.any(projection < 0) else 0.0
+	if negative_extent > positive_extent:
+		axis_y = -axis_y
+		axis_x = -axis_x
+
+	along = dy * axis_y + dx * axis_x
+	perpendicular = -dy * axis_x + dx * axis_y
+	component_along = along[support]
+	component_perpendicular = np.abs(perpendicular[support])
+	far_tail = component_along > 3.0 * nucleus_radius
+	if not np.any(far_tail):
+		raise ValueError("The nucleus component has no sufficiently long one-sided tail")
+
+	width_sample = component_perpendicular[far_tail]
+	tail_half_width = float(np.percentile(width_sample, 99.0))
+	tail_half_width = float(np.clip(tail_half_width, 6.0, 0.06 * min(ny, nx)))
+
+	# Search beyond the nucleus-connected segment for collinear tail fragments.
+	# This recovers a tail split by a few sub-threshold pixels without admitting
+	# disconnected image-edge artifacts outside the directional corridor.
+	reaches = []
+	if axis_x > 0:
+		reaches.append((nx - 1 - nucleus_x) / axis_x)
+	elif axis_x < 0:
+		reaches.append((0 - nucleus_x) / axis_x)
+	if axis_y > 0:
+		reaches.append((ny - 1 - nucleus_y) / axis_y)
+	elif axis_y < 0:
+		reaches.append((0 - nucleus_y) / axis_y)
+	maximum_reach = float(min(value for value in reaches if value > 0))
+	width_fraction = np.clip(along / max(maximum_reach, 1.0), 0.0, 1.0)
+	local_half_width = max(6.0, 0.45 * tail_half_width) + 0.55 * tail_half_width * width_fraction
+	search_corridor = (
+		(along >= -nucleus_radius)
+		& (along <= maximum_reach)
+		& (np.abs(perpendicular) <= local_half_width)
+	)
+
+	bin_size = max(8.0, 0.5 * nucleus_radius)
+	bin_edges = np.arange(0.0, maximum_reach + bin_size, bin_size)
+	global_density = float(signal_mask.sum() / signal_mask.size)
+	minimum_density = max(0.06, 4.0 * global_density)
+	active_bins = []
+	for lo, hi in zip(bin_edges[:-1], bin_edges[1:]):
+		bin_region = search_corridor & (along >= lo) & (along < hi)
+		active_bins.append(
+			bool(bin_region.any())
+			and float(signal_mask[bin_region].mean()) >= minimum_density
+		)
+
+	last_active = 0
+	consecutive_gaps = 0
+	seen_tail = False
+	for index, active in enumerate(active_bins):
+		if active:
+			seen_tail = True
+			last_active = index
+			consecutive_gaps = 0
+		elif seen_tail:
+			consecutive_gaps += 1
+			if consecutive_gaps >= 4:
+				break
+	tail_length = float(min(maximum_reach, bin_edges[min(last_active + 1, len(bin_edges) - 1)]))
+	corridor = search_corridor & (along <= tail_length + 2.0)
+
+	candidate = signal_mask & corridor
+	candidate_labels, candidate_count = label(candidate, structure=structure)
+	tail_mask = np.zeros(signal_mask.shape, dtype=bool)
+	minimum_span = max(1.0, 0.01 * nucleus_radius)
+	for candidate_label in range(1, candidate_count + 1):
+		candidate_component = candidate_labels == candidate_label
+		component_pixels = int(candidate_component.sum())
+		if component_pixels == 0:
+			continue
+		component_projection = along[candidate_component]
+		projection_span = float(component_projection.max() - component_projection.min())
+		touches_seed = bool(np.any(candidate_component & nucleus_seed))
+		if touches_seed or (component_pixels >= 2 and projection_span >= minimum_span): # the distance between
+	                                                       # the island’s most upstream and downstream pixels,
+	                                                       # measured parallel to the tail axis, meets the threshold.
+			tail_mask |= candidate_component
+	if dilation_iterations > 0:
+		tail_mask = binary_dilation(
+			tail_mask,
+			structure=structure,
+			iterations=int(dilation_iterations),
+		) & corridor
+	tail_mask |= nucleus_seed & signal_mask
+	tail_mask_no_nucleus = tail_mask & ~nucleus_seed
+
+	metadata = {
+		"nucleus_y": nucleus_y,
+		"nucleus_x": nucleus_x,
+		"nucleus_core_radius_px": nucleus_core_radius,
+		"nucleus_radius_px": nucleus_radius,
+		"tail_angle_deg": float(np.degrees(np.arctan2(axis_y, axis_x))),
+		"tail_length_px": tail_length,
+		"tail_half_width_px": tail_half_width,
+		"connected_components": int(component_count),
+		"corridor_components": int(candidate_count),
+		"minimum_radial_bin_density": minimum_density,
+		"signal_pixels": int(signal_mask.sum()),
+		"tail_mask_pixels": int(tail_mask.sum()),
+		"tail_mask_no_nucleus_pixels": int(tail_mask_no_nucleus.sum()),
+	}
+	return tail_mask, tail_mask_no_nucleus, nucleus_seed, corridor, metadata
+
+
 def plot_histogram(methods, output_path, title="Background Noise Distribution"):
 	import matplotlib.pyplot as plt
 
@@ -267,6 +447,128 @@ def plot_image_diagnostics(data, day_code, method1_mask, signal_mask, output_dir
 	return output_paths
 
 
+def get_overlay_limits(corridor, metadata):
+	"""Return image-clipped plot limits containing the nucleus and tail corridor."""
+	corridor_y, corridor_x = np.nonzero(corridor)
+	if corridor_x.size == 0:
+		raise ValueError("Cannot focus overlay plot on an empty tail corridor")
+
+	ny, nx = corridor.shape
+	nucleus_x = float(metadata["nucleus_x"])
+	nucleus_y = float(metadata["nucleus_y"])
+	x_min = min(float(corridor_x.min()), nucleus_x)
+	x_max = max(float(corridor_x.max()), nucleus_x)
+	y_min = min(float(corridor_y.min()), nucleus_y)
+	y_max = max(float(corridor_y.max()), nucleus_y)
+	maximum_span = max(x_max - x_min, y_max - y_min, 1.0)
+	padding = max(
+		20.0,
+		float(metadata["nucleus_radius_px"]),
+		0.05 * maximum_span,
+	)
+
+	x_limits = (
+		max(-0.5, x_min - padding),
+		min(nx - 0.5, x_max + padding),
+	)
+	y_limits = (
+		max(-0.5, y_min - padding),
+		min(ny - 0.5, y_max + padding),
+	)
+	return x_limits, y_limits
+
+
+def save_tail_mask_products(data, signal_mask, tail_mask, tail_mask_no_nucleus,
+							nucleus_seed, corridor, metadata, day_code, output_dir):
+	"""Save Boolean masks, extraction metadata, and final-mask diagnostics."""
+	import matplotlib.pyplot as plt
+
+	mask_path = output_dir / "method1_tail_mask.npy"
+	mask_no_nucleus_path = output_dir / "method1_tail_mask_nucleus_removed.npy"
+	metadata_path = output_dir / "method1_tail_mask_metadata.json"
+	np.save(mask_path, tail_mask)
+	np.save(mask_no_nucleus_path, tail_mask_no_nucleus)
+	with open(metadata_path, "w", encoding="utf-8") as handle:
+		json.dump(metadata, handle, indent=2)
+
+	finite = np.isfinite(data)
+	positive = finite & (data > 0.0)
+	log_data = np.full(data.shape, np.nan, dtype=float)
+	log_data[positive] = np.log10(data[positive])
+	finite_log = log_data[np.isfinite(log_data)]
+	vmin = float(np.percentile(finite_log, 5.0))
+	vmax = float(np.percentile(finite_log, 99.9))
+
+	final_mask_plot = output_dir / "method1_tail_mask.png"
+	fig, ax = plt.subplots(figsize=(8, 8))
+	ax.imshow(tail_mask.astype(float), origin="lower", cmap="gray", vmin=0.0, vmax=1.0)
+	ax.set_title(f"{day_code} Extracted cometary tail mask")
+	ax.set_xlabel("x pixel")
+	ax.set_ylabel("y pixel")
+	fig.tight_layout()
+	fig.savefig(final_mask_plot, dpi=240, bbox_inches="tight", pad_inches=0.1)
+	plt.close(fig)
+
+	overlay_plot = output_dir / "method1_tail_mask_overlay.png"
+	x_limits, y_limits = get_overlay_limits(corridor, metadata)
+	focus_width = x_limits[1] - x_limits[0]
+	focus_height = y_limits[1] - y_limits[0]
+	overlay_height = float(np.clip(10.0 * focus_height / max(focus_width, 1.0), 3.5, 8.0))
+	fig, ax = plt.subplots(figsize=(10, overlay_height))
+	ax.imshow(log_data, origin="lower", cmap="cividis", vmin=vmin, vmax=vmax)
+	ax.contour(signal_mask.astype(float), levels=[0.5], colors="white", linewidths=0.25, alpha=0.25)
+	ax.contour(corridor.astype(float), levels=[0.5], colors="cyan", linewidths=0.5, alpha=0.7)
+	ax.contour(tail_mask.astype(float), levels=[0.5], colors="red", linewidths=0.5)
+	ax.scatter(
+		[metadata["nucleus_x"]],
+		[metadata["nucleus_y"]],
+		marker="+",
+		s=70,
+		color="cyan",
+		linewidths=1.0,
+	)
+	axis_length = metadata["tail_length_px"]
+	angle = np.radians(metadata["tail_angle_deg"])
+	ax.plot(
+		[metadata["nucleus_x"], metadata["nucleus_x"] + axis_length * np.cos(angle)],
+		[metadata["nucleus_y"], metadata["nucleus_y"] + axis_length * np.sin(angle)],
+		color="cyan",
+		linestyle="--",
+		linewidth=0.7,
+	)
+	ax.set_xlim(*x_limits)
+	ax.set_ylim(*y_limits)
+	ax.set_title(
+		f"{day_code} Extracted tail: angle={metadata['tail_angle_deg']:.1f} deg, "
+		f"length={metadata['tail_length_px']:.0f} px"
+	)
+	ax.set_xlabel("x pixel")
+	ax.set_ylabel("y pixel")
+	fig.tight_layout()
+	fig.savefig(overlay_plot, dpi=400, bbox_inches="tight", pad_inches=0.1)
+	plt.close(fig)
+
+	no_nucleus_plot = output_dir / "method1_tail_mask_nucleus_removed.png"
+	fig, ax = plt.subplots(figsize=(8, 8))
+	ax.imshow(tail_mask_no_nucleus.astype(float), origin="lower", cmap="gray", vmin=0.0, vmax=1.0)
+	ax.contour(nucleus_seed.astype(float), levels=[0.5], colors="cyan", linewidths=0.6)
+	ax.set_title(f"{day_code} Extracted cometary tail mask, nucleus removed")
+	ax.set_xlabel("x pixel")
+	ax.set_ylabel("y pixel")
+	fig.tight_layout()
+	fig.savefig(no_nucleus_plot, dpi=240, bbox_inches="tight", pad_inches=0.1)
+	plt.close(fig)
+
+	return {
+		"tail_mask_npy": mask_path,
+		"tail_mask_nucleus_removed_npy": mask_no_nucleus_path,
+		"tail_mask_metadata": metadata_path,
+		"tail_mask_plot": final_mask_plot,
+		"tail_mask_overlay": overlay_plot,
+		"tail_mask_nucleus_removed_plot": no_nucleus_plot,
+	}
+
+
 def write_report(output_dir, hst_path, checks, method1, method2, finite_stats, histogram_paths):
 	rows = [
 		{k: v for k, v in method1.items() if k not in {"mask", "signal_mask", "noise_samples", "iteration_history"}},
@@ -318,23 +620,39 @@ def write_report(output_dir, hst_path, checks, method1, method2, finite_stats, h
 
 def main():
 	parser = argparse.ArgumentParser(description="Compare robust and direct HST background/noise estimates.")
-	parser.add_argument("--day-code", default=DEFAULT_DAY_CODE)
+	parser.add_argument(
+		"--day-code",
+		help=f"Observation day code (default: {DEFAULT_DAY_CODE} when no input option is given).",
+	)
+	parser.add_argument("--fits-path", help="Path to an artificial pseudo-HST FITS file.")
 	parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
 	parser.add_argument("--clip-sigma", type=float, default=3.0)
 	parser.add_argument("--max-iterations", type=int, default=10)
 	parser.add_argument("--convergence-tol", type=float, default=0.0)
+	parser.add_argument("--nucleus-search-fraction", type=float, default=0.5)
+	parser.add_argument("--tail-closing-iterations", type=int, default=1)
+	parser.add_argument("--tail-dilation-iterations", type=int, default=0)
 	args = parser.parse_args()
 	matplotlib.use("Agg")
 
-	if args.day_code not in day_hstfile_mapping:
+	if args.day_code is not None and args.fits_path is not None:
+		parser.error("--day-code and --fits-path cannot be used together")
+
+	day_code = args.day_code or DEFAULT_DAY_CODE
+	if args.fits_path is not None:
+		hst_path = str(Path(args.fits_path).expanduser().resolve())
+	elif day_code not in day_hstfile_mapping:
 		valid = ", ".join(sorted(day_hstfile_mapping))
-		raise ValueError(f"Unknown day_code {args.day_code!r}. Valid options: {valid}")
-	hst_path = os.path.join(HST_ROOT, day_hstfile_mapping[args.day_code])
+		raise ValueError(f"Unknown day_code {day_code!r}. Valid options: {valid}")
+	else:
+		hst_path = os.path.join(HST_ROOT, day_hstfile_mapping[day_code])
 
 	output_dir = Path(args.output_dir).expanduser().resolve()
 	output_dir.mkdir(parents=True, exist_ok=True)
 
 	data, header = load_hst_data(hst_path)
+	if args.fits_path is not None:
+		day_code = str(header.get("DAYCODE", "Missing DAYCODE"))
 	checks = check_hst_data(data, header)
 	finite_data = data[np.isfinite(data)]
 	if finite_data.size == 0:
@@ -365,7 +683,24 @@ def main():
 		"comparison": comparison_histogram_path,
 		"method1": method1_histogram_path,
 	}
-	diagnostic_paths = plot_image_diagnostics(data, args.day_code, method1["mask"], method1["signal_mask"], output_dir)
+	diagnostic_paths = plot_image_diagnostics(data, day_code, method1["mask"], method1["signal_mask"], output_dir)
+	tail_mask, tail_mask_no_nucleus, nucleus_seed, corridor, tail_metadata = extract_cometary_tail_mask(
+		method1["signal_mask"],
+		central_fraction=args.nucleus_search_fraction,
+		closing_iterations=args.tail_closing_iterations,
+		dilation_iterations=args.tail_dilation_iterations,
+	)
+	tail_product_paths = save_tail_mask_products(
+		data,
+		method1["signal_mask"],
+		tail_mask,
+		tail_mask_no_nucleus,
+		nucleus_seed,
+		corridor,
+		tail_metadata,
+		day_code,
+		output_dir,
+	)
 	summary_csv, report_path = write_report(
 		output_dir,
 		hst_path,
@@ -381,6 +716,8 @@ def main():
 	print(f"Comparison histogram: {comparison_histogram_path}")
 	print(f"Method 1 histogram: {method1_histogram_path}")
 	for name, path in diagnostic_paths.items():
+		print(f"{name}: {path}")
+	for name, path in tail_product_paths.items():
 		print(f"{name}: {path}")
 
 
