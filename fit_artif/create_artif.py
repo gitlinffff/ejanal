@@ -11,6 +11,7 @@ import pandas as pd
 from astropy.io import fits
 from scipy.optimize import least_squares
 
+from background_noise_iterate import method1_learn_background_noise
 from coordinates import position_dict, day_hstfile_mapping, r_sky_north
 from render_synthetic import plot_fitted_image
 
@@ -202,49 +203,27 @@ def summarize_array(data, prefix):
 	return row
 
 
-def extract_background_noise(reference_hst_path, clip_sigma=3.0):
-	"""Estimate background level robustly and return centered noise samples."""
-	with fits.open(reference_hst_path) as hdul:
-		reference_data = np.asarray(hdul[0].data, dtype=float)
-
-	finite_data = reference_data[np.isfinite(reference_data)]
-	if finite_data.size == 0:
-		raise ValueError(f"No finite pixels found in reference HST image: {reference_hst_path}")
-
-	background_level = float(np.median(finite_data))
-	mad = float(np.median(np.abs(finite_data - background_level)))
-	robust_sigma = float(1.4826 * mad)
-	if robust_sigma == 0.0:
-		background_mask = np.isfinite(reference_data)
-	else:
-		background_mask = np.isfinite(reference_data) & (np.abs(reference_data - background_level) <= clip_sigma * robust_sigma)
-
-	noise_samples = reference_data[background_mask] - background_level
-	noise_samples = noise_samples[np.isfinite(noise_samples)]
-	if noise_samples.size == 0:
-		raise ValueError(f"Unable to extract background-noise samples from {reference_hst_path}")
-
-	stats = {
-		"background_level": background_level,
-		"mad": mad,
-		"robust_sigma": robust_sigma,
-		"clip_sigma": float(clip_sigma),
-		"background_mask": background_mask,
-		"background_region_pixels": int(background_mask.sum()),
-		"noise_sample_mean": float(np.mean(noise_samples)),
-		"noise_sample_std": float(np.std(noise_samples)),
-		"noise_sample_min": float(np.min(noise_samples)),
-		"noise_sample_max": float(np.max(noise_samples)),
-	}
-	stats.update(summarize_array(reference_data, "noise_reference_hst"))
-	return stats, noise_samples
-
-
-def make_background_noise_map(noise_samples, background_level, target_shape, noise_scale=1.0, rng_seed=0):
+def make_background_noise_map(
+	noise_samples,
+	background_level,
+	noise_std,
+	target_shape,
+	noise_model="gaus",
+	noise_scale=1.0,
+	rng_seed=0,
+):
 	if noise_scale < 0.0:
-		raise ValueError("noise_scale must >= 0.0")
+		raise ValueError("noise_scale must be >= 0.0")
+	if noise_std < 0.0:
+		raise ValueError("noise_std must be >= 0.0")
+	if noise_model not in {"gaus", "rawsample"}:
+		raise ValueError("noise_model must be 'gaus' or 'rawsample'")
+
 	rng = np.random.default_rng(rng_seed)
-	sampled_noise = rng.choice(noise_samples, size=int(np.prod(target_shape)), replace=True).reshape(target_shape)
+	if noise_model == "gaus":
+		sampled_noise = rng.normal(0.0, noise_std, size=target_shape)
+	else:
+		sampled_noise = rng.choice(noise_samples, size=target_shape, replace=True)
 	return background_level + noise_scale * sampled_noise
 
 
@@ -281,6 +260,7 @@ def write_artificial_summary(output_dir, summary_sections, image_rows):
 		for row in image_rows:
 			f.write(f"\n[{row['scale_label']}]\n")
 			for key in (
+				"noise_model",
 				"noise_multiplier",
 				"requested_noise_scale",
 				"background_level",
@@ -322,7 +302,7 @@ def build_summary_sections(
 	background_summary = {
 		key: value
 		for key, value in background_stats.items()
-		if key != "background_mask"
+		if key not in {"background_mask", "signal_mask", "noise_samples", "iteration_history"}
 	}
 	return {
 		"Run Settings": {
@@ -360,9 +340,12 @@ def build_summary_sections(
 		},
 		"Background Noise Reference": {
 			"reference_hst": build_noise_reference_path(args.noise_reference_hst),
+			"noise_model": args.noise_model,
 			"noise_scale_argument": args.noise_scale,
 			"noise_seed": args.noise_seed,
 			"noise_clip_sigma": args.noise_clip_sigma,
+			"noise_max_iterations": args.noise_max_iterations,
+			"noise_convergence_tol": args.noise_convergence_tol,
 			**background_summary,
 		},
 		"Outputs": {
@@ -490,6 +473,7 @@ def save_array_to_fits(file_path, data, metadata):
 	header["TRNRADM"] = (metadata["transition_radius_m"], "Transition radius [m]")
 	header["BKGLEVEL"] = (metadata["background_level"], "Applied background level")
 	header["NOISESTD"] = (metadata["noise_std"], "Applied noise standard deviation")
+	header["NOISEMOD"] = (metadata["noise_model"], "Background-noise model")
 	header["SCLABEL"] = (metadata["scale_label"], "Artificial-image scale label")
 
 	fits.PrimaryHDU(data=np.asarray(data), header=header).writeto(file_path, overwrite=True)
@@ -510,7 +494,7 @@ def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir
 	default_hst = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
 	default_simu = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	default_roi = f"/Users/linfel/didymos/longterm_anal/{day_code}/mask_polyclip/clip_hst_NuclRm_1dmask.npy"
-	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed_2"
+	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed_3"
 
 	return {
 		"hst_path": hst_path or default_hst,
@@ -612,7 +596,17 @@ def run_constrained_fit(args):
 	)
 
 	noise_reference_hst = build_noise_reference_path(args.noise_reference_hst)
-	background_stats, noise_samples = extract_background_noise(noise_reference_hst, args.noise_clip_sigma)
+	with fits.open(noise_reference_hst) as hdul:
+		reference_data = np.asarray(hdul[0].data, dtype=float)
+	background_stats = method1_learn_background_noise(
+		noise_reference_hst,
+		reference_data,
+		args.noise_clip_sigma,
+		max_iterations=args.noise_max_iterations,
+		convergence_tol=args.noise_convergence_tol,
+	)
+	background_stats.update(summarize_array(reference_data, "noise_reference_hst"))
+	noise_samples = background_stats["noise_samples"]
 
 	# Produce 6 different background noise levels
 	image_summary_rows = []
@@ -622,7 +616,9 @@ def run_constrained_fit(args):
 		noise_map = make_background_noise_map(
 			noise_samples=noise_samples,
 			background_level=background_stats["background_level"],
+			noise_std=background_stats["noise_std"],
 			target_shape=i_fit.shape,
+			noise_model=args.noise_model,
 			noise_scale=noise_scale,
 			rng_seed=args.noise_seed,
 		)
@@ -642,6 +638,7 @@ def run_constrained_fit(args):
 			"background_level": background_stats["background_level"],
 			"noise_std": applied_noise_std,
 			"scale_label": scale_label,
+			"noise_model": args.noise_model,
 		}
 		artificial_image_path = save_artificial_image(
 			output_dir,
@@ -663,14 +660,17 @@ def run_constrained_fit(args):
 		row = {
 			"scale_label": scale_label,
 			"save_format": args.artif_save_format,
+			"noise_model": args.noise_model,
+			"background_estimator": background_stats["method"],
+			"background_estimator_iterations": background_stats["iterations"],
 			"noise_multiplier": float(noise_multiplier),
 			"noise_scale_argument": float(args.noise_scale),
 			"requested_noise_scale": float(noise_scale),
 			"reference_background_level": background_stats["background_level"],
-			"reference_noise_sample_mean": background_stats["noise_sample_mean"],
-			"reference_noise_sample_std": background_stats["noise_sample_std"],
-			"reference_robust_sigma": background_stats["robust_sigma"],
-			"expected_noise_std": float(noise_scale * background_stats["noise_sample_std"]),
+			"reference_noise_sample_mean": background_stats["noise_mean"],
+			"reference_noise_sample_std": background_stats["noise_std"],
+			"reference_robust_sigma": background_stats["robust_sigma_1p4826_mad"],
+			"expected_noise_std": float(noise_scale * background_stats["noise_std"]),
 			"background_level": background_stats["background_level"],
 			"applied_background_mean": float(np.mean(noise_map)),
 			"applied_background_median": float(np.median(noise_map)),
@@ -734,6 +734,14 @@ def parse_args():
 	parser.add_argument("--noise-scale", type=float, default=1.0)
 	parser.add_argument("--noise-seed", type=int, default=0)
 	parser.add_argument("--noise-clip-sigma", type=float, default=3.0)
+	parser.add_argument("--noise-max-iterations", type=int, default=10)
+	parser.add_argument("--noise-convergence-tol", type=float, default=0.0)
+	parser.add_argument(
+		"--noise-model",
+		choices=("gaus", "rawsample"),
+		default="gaus",
+		help="Generate Gaussian noise or resample centered HST noise values (default: gaus).",
+	)
 	parser.add_argument(
 		"--artif-save-format",
 		choices=("fits", "h5"),
