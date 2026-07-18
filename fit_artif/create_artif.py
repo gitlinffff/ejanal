@@ -11,7 +11,7 @@ import pandas as pd
 from astropy.io import fits
 from scipy.optimize import least_squares
 
-from background_noise_iterate import method1_learn_background_noise
+from background_noise_iterate import find_nucleus, method1_learn_background_noise
 from coordinates import position_dict, day_hstfile_mapping, r_sky_north
 from render_synthetic import plot_fitted_image
 
@@ -227,6 +227,60 @@ def make_background_noise_map(
 	return background_level + noise_scale * sampled_noise
 
 
+def make_artificial_nucleus(
+	reference_data,
+	signal_mask,
+	background_level,
+	central_fraction=0.5,
+	truncation_sigma=2.0,
+):
+	"""Build a flux-normalized circular Gaussian nucleus from a reference image."""
+	reference_data = np.asarray(reference_data, dtype=float)
+	signal_mask = np.asarray(signal_mask, dtype=bool)
+	if reference_data.ndim != 2 or signal_mask.shape != reference_data.shape:
+		raise ValueError("reference_data and signal_mask must be matching 2D arrays")
+	if truncation_sigma <= 0.0:
+		raise ValueError("truncation_sigma must be > 0.0")
+
+	nucleus_y, nucleus_x, core_radius = find_nucleus(signal_mask, central_fraction)
+	gaussian_sigma = core_radius
+	nucleus_radius = truncation_sigma * gaussian_sigma
+	y_idx, x_idx = np.indices(reference_data.shape)
+	radius_squared = (y_idx - nucleus_y) ** 2 + (x_idx - nucleus_x) ** 2
+	nucleus_region = radius_squared <= nucleus_radius**2
+
+	finite_excess = np.where(
+		np.isfinite(reference_data),
+		np.maximum(reference_data - background_level, 0.0),
+		0.0,
+	)
+	reference_excess_flux = float(finite_excess[nucleus_region].sum())
+	if not np.isfinite(reference_excess_flux) or reference_excess_flux <= 0.0:
+		raise ValueError("The detected nucleus region has no positive background-subtracted flux")
+
+	# This is deliberately a basic symmetric approximation. The detected core
+	# radius defines sigma; the requested hard cutoff limits its spatial support.
+	# Flux normalization preserves the reference intensity inside that support.
+	kernel = np.exp(-0.5 * radius_squared / gaussian_sigma**2) * nucleus_region
+	nucleus_layer = kernel * (reference_excess_flux / kernel.sum())
+	metadata = {
+		"model": "circular_gaussian_hard_truncated",
+		"central_search_fraction": float(central_fraction),
+		"truncation_sigma": float(truncation_sigma),
+		"nucleus_y_px": nucleus_y,
+		"nucleus_x_px": nucleus_x,
+		"nucleus_core_radius_px": core_radius,
+		"nucleus_radius_px": nucleus_radius,
+		"gaussian_sigma_px": gaussian_sigma,
+		"support_pixels": int(nucleus_region.sum()),
+		"reference_background_level": float(background_level),
+		"reference_excess_flux": reference_excess_flux,
+		"generated_flux": float(nucleus_layer.sum()),
+		"generated_peak": float(nucleus_layer.max()),
+	}
+	return nucleus_layer, metadata
+
+
 def format_summary_value(value):
 	if isinstance(value, (float, np.floating)):
 		return f"{value:.8e}" if np.isfinite(value) else str(value)
@@ -293,6 +347,7 @@ def build_summary_sections(
 	scale,
 	scale_error,
 	background_stats,
+	nucleus_metadata,
 	output_files,
 ):
 	observation_stats = {
@@ -302,7 +357,7 @@ def build_summary_sections(
 	background_summary = {
 		key: value
 		for key, value in background_stats.items()
-		if key not in {"background_mask", "signal_mask", "noise_samples", "iteration_history"}
+		if key not in {"mask", "signal_mask", "noise_samples", "iteration_history"}
 	}
 	return {
 		"Run Settings": {
@@ -338,8 +393,8 @@ def build_summary_sections(
 			"fit_scale": scale,
 			"fit_scale_error": scale_error,
 		},
-		"Background Noise Reference": {
-			"reference_hst": build_noise_reference_path(args.noise_reference_hst),
+		"Noise and Nucleus Reference": {
+			"reference_hst": paths["noise_nucleus_ref"],
 			"noise_model": args.noise_model,
 			"noise_scale_argument": args.noise_scale,
 			"noise_seed": args.noise_seed,
@@ -348,6 +403,7 @@ def build_summary_sections(
 			"noise_convergence_tol": args.noise_convergence_tol,
 			**background_summary,
 		},
+		"Artificial Nucleus": nucleus_metadata,
 		"Outputs": {
 			"output_dir": output_dir,
 			**output_files,
@@ -474,6 +530,12 @@ def save_array_to_fits(file_path, data, metadata):
 	header["BKGLEVEL"] = (metadata["background_level"], "Applied background level")
 	header["NOISESTD"] = (metadata["noise_std"], "Applied noise standard deviation")
 	header["NOISEMOD"] = (metadata["noise_model"], "Background-noise model")
+	header["NUCXPIX"] = (metadata["nucleus_x_px"], "Artificial nucleus x pixel")
+	header["NUCYPIX"] = (metadata["nucleus_y_px"], "Artificial nucleus y pixel")
+	header["NUCRPIX"] = (metadata["nucleus_radius_px"], "Artificial nucleus radius [pix]")
+	header["NUCSPIX"] = (metadata["nucleus_sigma_px"], "Gaussian nucleus sigma [pix]")
+	header["NUCTRSIG"] = (metadata["nucleus_truncation_sigma"], "Nucleus hard cutoff [sigma]")
+	header["NUCFLUX"] = (metadata["nucleus_flux"], "Artificial nucleus summed intensity")
 	header["SCLABEL"] = (metadata["scale_label"], "Artificial-image scale label")
 
 	fits.PrimaryHDU(data=np.asarray(data), header=header).writeto(file_path, overwrite=True)
@@ -504,8 +566,9 @@ def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir
 	}
 
 
-def build_noise_reference_path(noise_reference_hst):
-	return noise_reference_hst or "/Users/linfel/didymos/hst_raw_JianyangLi/16674/stack_31_long.fits"
+def resolve_noise_nucleus_reference(noise_nucleus_ref, hst_path):
+	"""Resolve the optional shared reference, falling back to the HST input."""
+	return os.path.abspath(os.path.expanduser(noise_nucleus_ref or hst_path))
 
 
 def run_constrained_fit(args):
@@ -515,6 +578,10 @@ def run_constrained_fit(args):
 		roi_path=args.roi_path,
 		hst_path=args.hst_path,
 		simu_data_dir=args.simu_data_dir,
+	)
+	paths["noise_nucleus_ref"] = resolve_noise_nucleus_reference(
+		args.noise_nucleus_ref,
+		paths["hst_path"],
 	)
 
 	run_numbers = range(args.start, args.stop + 1, args.step)
@@ -535,6 +602,41 @@ def run_constrained_fit(args):
 		output_dir,
 		True,
 	)
+
+	reference_hst = paths["noise_nucleus_ref"]
+	with fits.open(reference_hst) as hdul:
+		reference_data = np.asarray(hdul[0].data, dtype=float)
+	if reference_data.shape != hst_data.shape:
+		raise ValueError(
+			"The shared noise/nucleus reference must match the HST image shape: "
+			f"{reference_data.shape} != {hst_data.shape}"
+		)
+	background_stats = method1_learn_background_noise(
+		reference_hst,
+		reference_data,
+		args.noise_clip_sigma,
+		max_iterations=args.noise_max_iterations,
+		convergence_tol=args.noise_convergence_tol,
+	)
+	background_stats.update(summarize_array(reference_data, "noise_nucleus_reference"))
+	nucleus_layer, nucleus_metadata = make_artificial_nucleus(
+		reference_data,
+		background_stats["signal_mask"],
+		background_stats["background_level"],
+		central_fraction=args.nucleus_search_fraction,
+		truncation_sigma=args.nucleus_truncation_sigma,
+	)
+	nucleus_metadata.update({
+		"reference_hst": reference_hst,
+		"detection_method": background_stats["method"],
+		"detection_iterations": background_stats["iterations"],
+		"detection_signal_threshold": background_stats["signal_threshold"],
+	})
+	nucleus_array_path = os.path.join(output_dir, "artificial_nucleus.npy")
+	nucleus_plot_path = os.path.join(output_dir, "artificial_nucleus.png")
+	np.save(nucleus_array_path, nucleus_layer)
+	plot_fitted_image(nucleus_layer.copy(), pixel_km, -8, nucleus_plot_path)
+	noise_samples = background_stats["noise_samples"]
 
 	maps_radius_first, radii, particle_counts = process_simu_intensity(
 		paths["simu_data_dir"],
@@ -595,19 +697,6 @@ def run_constrained_fit(args):
 		comments="",
 	)
 
-	noise_reference_hst = build_noise_reference_path(args.noise_reference_hst)
-	with fits.open(noise_reference_hst) as hdul:
-		reference_data = np.asarray(hdul[0].data, dtype=float)
-	background_stats = method1_learn_background_noise(
-		noise_reference_hst,
-		reference_data,
-		args.noise_clip_sigma,
-		max_iterations=args.noise_max_iterations,
-		convergence_tol=args.noise_convergence_tol,
-	)
-	background_stats.update(summarize_array(reference_data, "noise_reference_hst"))
-	noise_samples = background_stats["noise_samples"]
-
 	# Produce 6 different background noise levels
 	image_summary_rows = []
 	artificial_output_paths = {}
@@ -622,7 +711,7 @@ def run_constrained_fit(args):
 			noise_scale=noise_scale,
 			rng_seed=args.noise_seed,
 		)
-		i_fit_noisy = i_fit + noise_map
+		i_fit_noisy = i_fit + nucleus_layer + noise_map
 		scale_label = f"scale{scale_idx}"
 		applied_noise = noise_map - background_stats["background_level"]
 		applied_noise_std = float(np.std(applied_noise))
@@ -639,6 +728,12 @@ def run_constrained_fit(args):
 			"noise_std": applied_noise_std,
 			"scale_label": scale_label,
 			"noise_model": args.noise_model,
+			"nucleus_x_px": nucleus_metadata["nucleus_x_px"],
+			"nucleus_y_px": nucleus_metadata["nucleus_y_px"],
+			"nucleus_radius_px": nucleus_metadata["nucleus_radius_px"],
+			"nucleus_sigma_px": nucleus_metadata["gaussian_sigma_px"],
+			"nucleus_truncation_sigma": nucleus_metadata["truncation_sigma"],
+			"nucleus_flux": nucleus_metadata["generated_flux"],
 		}
 		artificial_image_path = save_artificial_image(
 			output_dir,
@@ -663,6 +758,10 @@ def run_constrained_fit(args):
 			"noise_model": args.noise_model,
 			"background_estimator": background_stats["method"],
 			"background_estimator_iterations": background_stats["iterations"],
+			"nucleus_model": nucleus_metadata["model"],
+			"nucleus_truncation_sigma": nucleus_metadata["truncation_sigma"],
+			"nucleus_flux": nucleus_metadata["generated_flux"],
+			"nucleus_peak": nucleus_metadata["generated_peak"],
 			"noise_multiplier": float(noise_multiplier),
 			"noise_scale_argument": float(args.noise_scale),
 			"requested_noise_scale": float(noise_scale),
@@ -691,6 +790,8 @@ def run_constrained_fit(args):
 		"weights_csv": weights_csv,
 		"weights_plot": weights_plot,
 		"hst_plot": os.path.join(output_dir, f"hst_image_{args.day_code}.png"),
+		"artificial_nucleus_array": nucleus_array_path,
+		"artificial_nucleus_plot": nucleus_plot_path,
 		"noise_summary_csv": os.path.join(output_dir, "artificial_image_noise_summary.csv"),
 		"fit_summary_txt": os.path.join(output_dir, "fit_summary.txt"),
 		**artificial_output_paths,
@@ -708,6 +809,7 @@ def run_constrained_fit(args):
 		scale=scale,
 		scale_error=scale_error,
 		background_stats=background_stats,
+		nucleus_metadata=nucleus_metadata,
 		output_files=output_files,
 	)
 	summary_csv, summary_txt = write_artificial_summary(output_dir, summary_sections, image_summary_rows)
@@ -730,12 +832,27 @@ def parse_args():
 	parser.add_argument("--roi-path")
 	parser.add_argument("--hst-path")
 	parser.add_argument("--simu-data-dir")
-	parser.add_argument("--noise-reference-hst")
+	parser.add_argument(
+		"--noise-nucleus-ref",
+		help="Shared noise/nucleus reference FITS (default: resolved HST input).",
+	)
 	parser.add_argument("--noise-scale", type=float, default=1.0)
 	parser.add_argument("--noise-seed", type=int, default=0)
 	parser.add_argument("--noise-clip-sigma", type=float, default=3.0)
 	parser.add_argument("--noise-max-iterations", type=int, default=10)
 	parser.add_argument("--noise-convergence-tol", type=float, default=0.0)
+	parser.add_argument(
+		"--nucleus-search-fraction",
+		type=float,
+		default=0.5,
+		help="Central image fraction searched for the nucleus (default: 0.5).",
+	)
+	parser.add_argument(
+		"--nucleus-truncation-sigma",
+		type=float,
+		default=2.0,
+		help="Hard nucleus cutoff radius in Gaussian sigma units (default: 2.0).",
+	)
 	parser.add_argument(
 		"--noise-model",
 		choices=("gaus", "rawsample"),
