@@ -535,6 +535,12 @@ def save_tail_intensity_profile(
 	import matplotlib.pyplot as plt
 
 	profile = collapse_tail_mask_to_profile(data, tail_mask, metadata)
+	background_level = float(background_level)
+	noise_std = float(noise_std)
+	nucleus_radius = float(metadata["nucleus_radius_px"])
+	profile["background_level"] = background_level
+	profile["noise_std"] = noise_std
+	profile["nucleus_radius_px"] = nucleus_radius
 	profile_csv = output_dir / "method1_tail_intensity_profile.csv"
 	profile_plot = output_dir / "method1_tail_intensity_profile_loglog.png"
 	profile.to_csv(profile_csv, index=False)
@@ -543,8 +549,6 @@ def save_tail_intensity_profile(
 	if not plotted.any():
 		raise ValueError("The extracted tail profile has no positive mean intensities")
 
-	background_level = float(background_level)
-	noise_std = float(noise_std)
 	upper_noise = background_level + noise_std
 	if upper_noise <= 0.0:
 		raise ValueError("background_level + noise_std must be positive for a log10 plot")
@@ -591,7 +595,6 @@ def save_tail_intensity_profile(
 		label="Background level",
 		zorder=2,
 	)
-	nucleus_radius = float(metadata["nucleus_radius_px"])
 	ax.axvline(
 		nucleus_radius,
 		color="#7b3294",
