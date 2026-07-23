@@ -478,6 +478,142 @@ def get_overlay_limits(corridor, metadata):
 	return x_limits, y_limits
 
 
+def collapse_tail_mask_to_profile(data, tail_mask, metadata, bin_width=1.0):
+	"""Average tail-mask intensities across perpendicular slices of the tail axis."""
+	data = np.asarray(data, dtype=float)
+	tail_mask = np.asarray(tail_mask, dtype=bool)
+	if data.ndim != 2 or tail_mask.shape != data.shape:
+		raise ValueError("data and tail_mask must be matching 2D arrays")
+	if bin_width <= 0.0:
+		raise ValueError("bin_width must be > 0.0")
+
+	angle = np.radians(float(metadata["tail_angle_deg"]))
+	axis_y, axis_x = np.sin(angle), np.cos(angle)
+	y_idx, x_idx = np.indices(data.shape)
+	along = (
+		(y_idx - float(metadata["nucleus_y"])) * axis_y
+		+ (x_idx - float(metadata["nucleus_x"])) * axis_x
+	)
+	tail_length = float(metadata["tail_length_px"])
+	n_bins = max(1, int(np.ceil(tail_length / bin_width)))
+	valid = tail_mask & np.isfinite(data) & (along >= 0.0) & (along < n_bins * bin_width)
+	bin_index = np.floor(along[valid] / bin_width).astype(int)
+
+	counts = np.bincount(bin_index, minlength=n_bins)
+	intensity_sums = np.bincount(bin_index, weights=data[valid], minlength=n_bins)
+	mean_intensity = np.full(n_bins, np.nan, dtype=float)
+	np.divide(intensity_sums, counts, out=mean_intensity, where=counts > 0)
+
+	bin_start = np.arange(n_bins, dtype=float) * bin_width
+	bin_end = bin_start + bin_width
+	length_center = bin_start + 0.5 * bin_width
+	log_length = np.log10(length_center)
+	log_intensity = np.full(n_bins, np.nan, dtype=float)
+	positive = mean_intensity > 0.0
+	log_intensity[positive] = np.log10(mean_intensity[positive])
+	return pd.DataFrame({
+		"length_bin_start_px": bin_start,
+		"length_bin_end_px": bin_end,
+		"length_center_px": length_center,
+		"pixel_count": counts,
+		"mean_intensity": mean_intensity,
+		"log10_length_px": log_length,
+		"log10_mean_intensity": log_intensity,
+	})
+
+
+def save_tail_intensity_profile(
+	data,
+	tail_mask,
+	metadata,
+	background_level,
+	noise_std,
+	day_code,
+	output_dir,
+):
+	"""Save the perpendicular-mean tail profile and its log10 diagnostic plot."""
+	import matplotlib.pyplot as plt
+
+	profile = collapse_tail_mask_to_profile(data, tail_mask, metadata)
+	profile_csv = output_dir / "method1_tail_intensity_profile.csv"
+	profile_plot = output_dir / "method1_tail_intensity_profile_loglog.png"
+	profile.to_csv(profile_csv, index=False)
+
+	plotted = np.isfinite(profile["log10_mean_intensity"].to_numpy())
+	if not plotted.any():
+		raise ValueError("The extracted tail profile has no positive mean intensities")
+
+	background_level = float(background_level)
+	noise_std = float(noise_std)
+	upper_noise = background_level + noise_std
+	if upper_noise <= 0.0:
+		raise ValueError("background_level + noise_std must be positive for a log10 plot")
+	positive_anchor = background_level if background_level > 0.0 else upper_noise
+	plotting_floor = max(np.finfo(float).tiny, 0.1 * positive_anchor)
+	lower_noise = max(background_level - noise_std, plotting_floor)
+	background_plot = max(background_level, plotting_floor)
+
+	fig, ax = plt.subplots(figsize=(9, 5.5))
+	ax.loglog(
+		profile["length_center_px"],
+		profile["mean_intensity"],
+		color="#2166ac",
+		linewidth=1.5,
+		marker="o",
+		markersize=3.0,
+		markeredgewidth=0.0,
+		markevery=max(1, len(profile) // 100),
+		label="Perpendicular mean intensity",
+		zorder=3,
+	)
+	ax.axhspan(
+		lower_noise,
+		upper_noise,
+		color="#7f8c8d",
+		alpha=0.18,
+		label=r"Background Noise $\pm 1\sigma$",
+		zorder=0,
+	)
+	for boundary in (lower_noise, upper_noise):
+		ax.axhline(
+			boundary,
+			color="#7f8c8d",
+			linewidth=0.8,
+			linestyle=":",
+			alpha=0.8,
+			zorder=1,
+		)
+	ax.axhline(
+		background_plot,
+		color="#d95f02",
+		linewidth=1.3,
+		linestyle="--",
+		label="Background level",
+		zorder=2,
+	)
+	nucleus_radius = float(metadata["nucleus_radius_px"])
+	ax.axvline(
+		nucleus_radius,
+		color="#7b3294",
+		linewidth=1.4,
+		linestyle="-.",
+		label=f"Nucleus radius ({nucleus_radius:.1f} px)",
+		zorder=2,
+	)
+	ax.set_xlabel("Tail Length from Nucleus [Pixels]")
+	ax.set_ylabel(r"Brightness [$W\,m^{-2}\,\mu m^{-1}\,sr^{-1}$]")
+	ax.set_title(f"{day_code} Tail intensity profile")
+	ax.grid(True, which="major", color="0.85", linewidth=0.7, alpha=0.8)
+	ax.legend(frameon=True, framealpha=0.92, fontsize=9)
+	fig.tight_layout()
+	fig.savefig(profile_plot, dpi=300, bbox_inches="tight", pad_inches=0.1)
+	plt.close(fig)
+	return {
+		"tail_intensity_profile_csv": profile_csv,
+		"tail_intensity_profile_plot": profile_plot,
+	}
+
+
 def save_tail_mask_products(data, signal_mask, tail_mask, tail_mask_no_nucleus,
 							nucleus_seed, corridor, metadata, day_code, output_dir):
 	"""Save Boolean masks, extraction metadata, and final-mask diagnostics."""
@@ -701,6 +837,15 @@ def main():
 		day_code,
 		output_dir,
 	)
+	tail_profile_paths = save_tail_intensity_profile(
+		data,
+		tail_mask,
+		tail_metadata,
+		method1["background_level"],
+		method1["noise_std"],
+		day_code,
+		output_dir,
+	)
 	summary_csv, report_path = write_report(
 		output_dir,
 		hst_path,
@@ -718,6 +863,8 @@ def main():
 	for name, path in diagnostic_paths.items():
 		print(f"{name}: {path}")
 	for name, path in tail_product_paths.items():
+		print(f"{name}: {path}")
+	for name, path in tail_profile_paths.items():
 		print(f"{name}: {path}")
 
 
