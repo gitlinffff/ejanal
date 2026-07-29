@@ -24,7 +24,7 @@ METADATA_COLUMNS = ("background_level", "noise_std", "nucleus_radius_px")
 
 
 def dilation_number(profile_path):
-	match = re.search(r"dilation(\d+)", str(profile_path.parent))
+	match = re.search(r"dilat(?:e|ion)(\d+)", str(profile_path.parent))
 	if match is None:
 		raise ValueError(f"Cannot determine dilation number from {profile_path}")
 	return int(match.group(1))
@@ -52,6 +52,8 @@ def load_profile(profile_path):
 def plot_profiles(profile_paths, output_path):
 	import matplotlib.pyplot as plt
 
+	if not profile_paths:
+		raise ValueError("At least one profile CSV file is required")
 	profiles = [(dilation_number(path), load_profile(path)) for path in profile_paths]
 	profiles.sort(key=lambda item: item[0])
 	reference = profiles[0][1].iloc[0]
@@ -77,7 +79,7 @@ def plot_profiles(profile_paths, output_path):
 	lower_noise = max(background_level - noise_std, plotting_floor)
 	background_plot = max(background_level, plotting_floor)
 
-	colors = ("#2166ac", "#1b9e77", "#e31a1c", "#a6761d")
+	colors = plt.get_cmap("viridis")(np.linspace(0.12, 0.88, len(profiles)))
 	fig, ax = plt.subplots(figsize=(9, 5.5))
 	for (dilation, profile), color in zip(profiles, colors):
 		valid = (
@@ -129,7 +131,7 @@ def plot_profiles(profile_paths, output_path):
 	)
 	ax.set_xlabel("Tail Length from Nucleus [Pixels]")
 	ax.set_ylabel(r"Brightness [$W\,m^{-2}\,\mu m^{-1}\,sr^{-1}$]")
-	ax.set_title("day_64.44 Tail Intensity Profiles")
+	ax.set_title("Tail Intensity Profiles")
 	ax.grid(True, which="major", color="0.85", linewidth=0.7, alpha=0.8)
 	ax.legend(loc="upper right", frameon=True, framealpha=0.92, fontsize=9)
 	fig.tight_layout()
@@ -141,8 +143,13 @@ def plot_profiles(profile_paths, output_path):
 
 
 def parse_args():
-	parser = argparse.ArgumentParser(description="Compare tail profiles from four dilation settings.")
-	parser.add_argument("--input-glob", default=DEFAULT_INPUT_GLOB)
+	parser = argparse.ArgumentParser(description="Compare tail profiles from one or more dilation settings.")
+	parser.add_argument(
+		"--input-glob",
+		nargs="+",
+		default=[DEFAULT_INPUT_GLOB],
+		help="One or more profile paths or glob patterns.",
+	)
 	parser.add_argument("--output", default=DEFAULT_OUTPUT)
 	return parser.parse_args()
 
@@ -150,9 +157,14 @@ def parse_args():
 def main():
 	args = parse_args()
 	matplotlib.use("Agg")
-	profile_paths = [Path(path) for path in glob.glob(os.path.expanduser(args.input_glob))]
-	if len(profile_paths) != 4:
-		raise ValueError(f"Expected 4 profile CSV files, found {len(profile_paths)}")
+	profile_paths = sorted({
+		Path(path)
+		for pattern in args.input_glob
+		for path in glob.glob(os.path.expanduser(pattern))
+	})
+	if not profile_paths:
+		raise ValueError(f"No profile CSV files matched {args.input_glob!r}")
+	print(profile_paths)
 	output_path = plot_profiles(profile_paths, Path(args.output).expanduser().resolve())
 	print(f"Comparison plot: {output_path}", flush=True)
 
