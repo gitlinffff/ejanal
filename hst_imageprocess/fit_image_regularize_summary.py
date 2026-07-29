@@ -334,7 +334,7 @@ def prepare_linear_fit_inputs(simu, obsr, roi_mask_1d):
 
 	return fit_input_X, fit_input_Y, fit_input_X[combined_mask, :], fit_input_Y[combined_mask], combined_mask
 
-def fit_weight(simu, obsr, polygon_mask_1d, radius, sigma_bg):
+def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
 	if sigma_bg is None or not np.isfinite(sigma_bg) or sigma_bg <= 0.0:
 		raise ValueError("sigma_bg must be a positive finite background-noise standard deviation.")
 
@@ -342,7 +342,7 @@ def fit_weight(simu, obsr, polygon_mask_1d, radius, sigma_bg):
 	fit_input_X, fit_input_Y, fit_input_X_filtered, fit_input_Y_filtered, combined_mask = prepare_linear_fit_inputs(
 		simu,
 		obsr,
-		polygon_mask_1d,
+		roi_mask_1d,
 	)
 	N_basis = np.shape(simu)[-1]
 	if fit_input_Y_filtered.size == 0:
@@ -613,6 +613,7 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		"---",
 		f"roi_file: {roi_info['roi_file']}",
 		f"roi_shape: {roi_info['roi_shape']}",
+		f"roi_flat_shape: {roi_info['roi_flat_shape']}",
 		f"roi_pixel_count: {roi_info['roi_pixel_count']}",
 		f"fit_pixel_count: {fit_info['fit_pixel_count']}",
 		"",
@@ -673,9 +674,15 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 	# calculate intensity from simulation results
 	sim_stack, radius, Np = process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km)
 	
-	# load the 1D flat ROI (Region of Interest)
-	roi_flat = np.load(ROI_FILE)
-	print(f"ROI file: {ROI_FILE}", flush=True)
+	# load the ROI (Region of Interest) and flatten to 1D
+	roi = np.load(ROI_FILE)
+	if roi.ndim == 2: roi_flat = roi.ravel()
+	elif roi.ndim == 1: roi_flat = roi
+	else:
+		raise ValueError(
+			f"ROI must be a 1D or 2D array, but {ROI_FILE} has shape {roi.shape}"
+		)
+	roi_flat = roi_flat.astype(bool, copy=False)
 	
 	# fit the weights
 	weights, errors, I_fit, fit_info = fit_weight(sim_stack, hst_data, roi_flat, radius, sigma_bg)
@@ -727,7 +734,8 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 		},
 		{
 			"roi_file": ROI_FILE,
-			"roi_shape": roi_flat.shape,
+			"roi_shape": roi.shape,
+			"roi_flat_shape": roi_flat.shape,
 			"roi_pixel_count": int(np.count_nonzero(roi_flat)),
 		},
 		fit_info,
