@@ -164,7 +164,6 @@ def find_nucleus(signal_mask, central_fraction=0.5):
 		raise ValueError("signal_mask must be a non-empty 2D Boolean array")
 	if not 0.0 < central_fraction <= 1.0:
 		raise ValueError("central_fraction must be in (0, 1]")
-
 	ny, nx = signal_mask.shape
 	half_y = max(1, int(round(0.5 * central_fraction * ny)))
 	half_x = max(1, int(round(0.5 * central_fraction * nx)))
@@ -269,7 +268,8 @@ def extract_cometary_tail_mask(signal_mask, central_fraction=0.5, closing_iterat
 	bin_size = max(8.0, 0.5 * nucleus_radius)
 	bin_edges = np.arange(0.0, maximum_reach + bin_size, bin_size)
 	global_density = float(signal_mask.sum() / signal_mask.size)
-	minimum_density = max(0.06, 4.0 * global_density)
+	minimum_density = max(0.02, 2.0 * global_density) # reduce this to increase tail length
+	print(global_density, minimum_density);# exit()
 	active_bins = []
 	for lo, hi in zip(bin_edges[:-1], bin_edges[1:]):
 		bin_region = search_corridor & (along >= lo) & (along < hi)
@@ -296,7 +296,7 @@ def extract_cometary_tail_mask(signal_mask, central_fraction=0.5, closing_iterat
 	candidate = signal_mask & corridor
 	candidate_labels, candidate_count = label(candidate, structure=structure)
 	tail_mask = np.zeros(signal_mask.shape, dtype=bool)
-	minimum_span = max(1.0, 0.01 * nucleus_radius)
+	minimum_span = max(1.0, 0.01 * nucleus_radius) # reduce this to include more small signal islands
 	for candidate_label in range(1, candidate_count + 1):
 		candidate_component = candidate_labels == candidate_label
 		component_pixels = int(candidate_component.sum())
@@ -768,7 +768,7 @@ def main():
 	parser.add_argument("--clip-sigma", type=float, default=3.0)
 	parser.add_argument("--max-iterations", type=int, default=10)
 	parser.add_argument("--convergence-tol", type=float, default=0.0)
-	parser.add_argument("--nucleus-search-fraction", type=float, default=0.5)
+	parser.add_argument("--nucleus-search-fraction", type=float, default=0.1)
 	parser.add_argument("--tail-closing-iterations", type=int, default=1)
 	parser.add_argument("--tail-dilation-iterations", type=int, default=0)
 	args = parser.parse_args()
@@ -873,3 +873,16 @@ def main():
 
 if __name__ == "__main__":
 	main()
+	"""
+	python background_noise_iterate.py \
+	--fits-path /Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed_4/day_64.44_370-500_step1/I_artif_scale2.fits \
+	--output-dir /Users/linfel/didymos/test_tail_extraction/day_64.44_artif_Noise_BGfixed_4/artif_scale2_bg_noise_dilate1_tailmask \
+	--tail-dilation-iterations 1
+
+
+	python background_noise_iterate.py \
+	--day-code day_64.44 \
+	--output-dir /Users/linfel/didymos/hst_noise_analysis/day_64.44_bg_noise_dilate1_tailmask_new \
+	--tail-dilation-iterations 1
+
+	"""
