@@ -232,40 +232,40 @@ def make_artificial_nucleus(
 	signal_mask,
 	background_level,
 	central_fraction=0.5,
+	sigma_scale=1.0,
 	truncation_sigma=2.0,
 ):
-	"""Build a flux-normalized circular Gaussian nucleus from a reference image."""
+	"""Build a peak-matched circular Gaussian nucleus from a reference image."""
 	reference_data = np.asarray(reference_data, dtype=float)
 	signal_mask = np.asarray(signal_mask, dtype=bool)
 	if reference_data.ndim != 2 or signal_mask.shape != reference_data.shape:
 		raise ValueError("reference_data and signal_mask must be matching 2D arrays")
+	if sigma_scale <= 0.0:
+		raise ValueError("sigma_scale must be > 0.0")
 	if truncation_sigma <= 0.0:
 		raise ValueError("truncation_sigma must be > 0.0")
 
 	nucleus_y, nucleus_x, core_radius = find_nucleus(signal_mask, central_fraction)
-	gaussian_sigma = core_radius
+	gaussian_sigma = sigma_scale * core_radius
 	nucleus_radius = truncation_sigma * gaussian_sigma
 	y_idx, x_idx = np.indices(reference_data.shape)
 	radius_squared = (y_idx - nucleus_y) ** 2 + (x_idx - nucleus_x) ** 2
 	nucleus_region = radius_squared <= nucleus_radius**2
 
-	finite_excess = np.where(
-		np.isfinite(reference_data),
-		np.maximum(reference_data - background_level, 0.0),
-		0.0,
-	)
-	reference_excess_flux = float(finite_excess[nucleus_region].sum())
-	if not np.isfinite(reference_excess_flux) or reference_excess_flux <= 0.0:
-		raise ValueError("The detected nucleus region has no positive background-subtracted flux")
+	reference_center_intensity = float(reference_data[nucleus_y, nucleus_x])
+	background_subtracted_peak = reference_center_intensity - float(background_level)
+	if not np.isfinite(background_subtracted_peak) or background_subtracted_peak <= 0.0:
+		raise ValueError("The nucleus center must be finite and brighter than the background")
 
 	# This is deliberately a basic symmetric approximation. The detected core
-	# radius defines sigma; the requested hard cutoff limits its spatial support.
-	# Flux normalization preserves the reference intensity inside that support.
+	# radius sets the width scale, while sigma_scale adjusts the Gaussian width.
+	# The peak is fixed by the background-subtracted reference center intensity.
 	kernel = np.exp(-0.5 * radius_squared / gaussian_sigma**2) * nucleus_region
-	nucleus_layer = kernel * (reference_excess_flux / kernel.sum())
+	nucleus_layer = background_subtracted_peak * kernel
 	metadata = {
 		"model": "circular_gaussian_hard_truncated",
 		"central_search_fraction": float(central_fraction),
+		"sigma_scale": float(sigma_scale),
 		"truncation_sigma": float(truncation_sigma),
 		"nucleus_y_px": nucleus_y,
 		"nucleus_x_px": nucleus_x,
@@ -274,7 +274,8 @@ def make_artificial_nucleus(
 		"gaussian_sigma_px": gaussian_sigma,
 		"support_pixels": int(nucleus_region.sum()),
 		"reference_background_level": float(background_level),
-		"reference_excess_flux": reference_excess_flux,
+		"reference_center_intensity": reference_center_intensity,
+		"background_subtracted_peak": background_subtracted_peak,
 		"generated_flux": float(nucleus_layer.sum()),
 		"generated_peak": float(nucleus_layer.max()),
 	}
@@ -534,7 +535,9 @@ def save_array_to_fits(file_path, data, metadata):
 	header["NUCYPIX"] = (metadata["nucleus_y_px"], "Artificial nucleus y pixel")
 	header["NUCRPIX"] = (metadata["nucleus_radius_px"], "Artificial nucleus radius [pix]")
 	header["NUCSPIX"] = (metadata["nucleus_sigma_px"], "Gaussian nucleus sigma [pix]")
+	header["NUCSCALE"] = (metadata["nucleus_sigma_scale"], "Gaussian sigma/core-radius ratio")
 	header["NUCTRSIG"] = (metadata["nucleus_truncation_sigma"], "Nucleus hard cutoff [sigma]")
+	header["NUCPEAK"] = (metadata["nucleus_peak"], "Background-subtracted nucleus peak")
 	header["NUCFLUX"] = (metadata["nucleus_flux"], "Artificial nucleus summed intensity")
 	header["SCLABEL"] = (metadata["scale_label"], "Artificial-image scale label")
 
@@ -556,7 +559,7 @@ def build_default_paths(day_code, output_root, roi_path, hst_path, simu_data_dir
 	default_hst = os.path.join("/Users/linfel/didymos/hst_raw_JianyangLi", day_hstfile_mapping[day_code])
 	default_simu = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}_interp"
 	default_roi = f"/Users/linfel/didymos/longterm_anal/{day_code}/mask_polyclip/clip_hst_NuclRm_1dmask.npy"
-	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed_3"
+	default_output = f"/Users/linfel/didymos/test_tail_extraction/{day_code}_artif_Noise_BGfixed_5"
 
 	return {
 		"hst_path": hst_path or default_hst,
@@ -624,6 +627,7 @@ def run_constrained_fit(args):
 		background_stats["signal_mask"],
 		background_stats["background_level"],
 		central_fraction=args.nucleus_search_fraction,
+		sigma_scale=args.nucleus_sigma_scale,
 		truncation_sigma=args.nucleus_truncation_sigma,
 	)
 	nucleus_metadata.update({
@@ -700,7 +704,7 @@ def run_constrained_fit(args):
 	# Produce 6 different background noise levels
 	image_summary_rows = []
 	artificial_output_paths = {}
-	for scale_idx, noise_multiplier in enumerate(np.linspace(0.0, 5.0, 6)):
+	for scale_idx, noise_multiplier in enumerate(np.linspace(0.0, 2.0, 3)):
 		noise_scale = noise_multiplier * args.noise_scale
 		noise_map = make_background_noise_map(
 			noise_samples=noise_samples,
@@ -732,7 +736,9 @@ def run_constrained_fit(args):
 			"nucleus_y_px": nucleus_metadata["nucleus_y_px"],
 			"nucleus_radius_px": nucleus_metadata["nucleus_radius_px"],
 			"nucleus_sigma_px": nucleus_metadata["gaussian_sigma_px"],
+			"nucleus_sigma_scale": nucleus_metadata["sigma_scale"],
 			"nucleus_truncation_sigma": nucleus_metadata["truncation_sigma"],
+			"nucleus_peak": nucleus_metadata["generated_peak"],
 			"nucleus_flux": nucleus_metadata["generated_flux"],
 		}
 		artificial_image_path = save_artificial_image(
@@ -759,6 +765,7 @@ def run_constrained_fit(args):
 			"background_estimator": background_stats["method"],
 			"background_estimator_iterations": background_stats["iterations"],
 			"nucleus_model": nucleus_metadata["model"],
+			"nucleus_sigma_scale": nucleus_metadata["sigma_scale"],
 			"nucleus_truncation_sigma": nucleus_metadata["truncation_sigma"],
 			"nucleus_flux": nucleus_metadata["generated_flux"],
 			"nucleus_peak": nucleus_metadata["generated_peak"],
@@ -832,9 +839,8 @@ def parse_args():
 	parser.add_argument("--roi-path")
 	parser.add_argument("--hst-path")
 	parser.add_argument("--simu-data-dir")
-	parser.add_argument(
-		"--noise-nucleus-ref",
-		help="Shared noise/nucleus reference FITS (default: resolved HST input).",
+	parser.add_argument("--noise-nucleus-ref",
+	                    help="Shared noise/nucleus reference FITS (default: resolved HST input).",
 	)
 	parser.add_argument("--noise-scale", type=float, default=1.0)
 	parser.add_argument("--noise-seed", type=int, default=0)
@@ -848,10 +854,16 @@ def parse_args():
 		help="Central image fraction searched for the nucleus (default: 0.5).",
 	)
 	parser.add_argument(
+		"--nucleus-sigma-scale",
+		type=float,
+		default=0.1,
+		help="Gaussian sigma as a multiplier of detected core radius (default: 0.1).",
+	)
+	parser.add_argument(
 		"--nucleus-truncation-sigma",
 		type=float,
-		default=2.0,
-		help="Hard nucleus cutoff radius in Gaussian sigma units (default: 2.0).",
+		default=10.0,
+		help="Hard nucleus cutoff radius in Gaussian sigma units (default: 10.0).",
 	)
 	parser.add_argument(
 		"--noise-model",
