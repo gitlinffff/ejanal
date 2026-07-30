@@ -269,7 +269,6 @@ def extract_cometary_tail_mask(signal_mask, central_fraction=0.5, closing_iterat
 	bin_edges = np.arange(0.0, maximum_reach + bin_size, bin_size)
 	global_density = float(signal_mask.sum() / signal_mask.size)
 	minimum_density = max(0.02, 2.0 * global_density) # reduce this to increase tail length
-	print(global_density, minimum_density);# exit()
 	active_bins = []
 	for lo, hi in zip(bin_edges[:-1], bin_edges[1:]):
 		bin_region = search_corridor & (along >= lo) & (along < hi)
