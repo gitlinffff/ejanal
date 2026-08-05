@@ -325,6 +325,7 @@ def extract_cometary_tail_mask(signal_mask, central_fraction=0.5, closing_iterat
 		"tail_angle_deg": float(np.degrees(np.arctan2(axis_y, axis_x))),
 		"tail_length_px": tail_length,
 		"tail_half_width_px": tail_half_width,
+		"tail_bin_size_px": bin_size,
 		"connected_components": int(component_count),
 		"corridor_components": int(candidate_count),
 		"minimum_radial_bin_density": minimum_density,
@@ -333,6 +334,119 @@ def extract_cometary_tail_mask(signal_mask, central_fraction=0.5, closing_iterat
 		"tail_mask_no_nucleus_pixels": int(tail_mask_no_nucleus.sum()),
 	}
 	return tail_mask, tail_mask_no_nucleus, nucleus_seed, corridor, metadata
+
+
+def remove_overlapping_artifacts(
+	data,
+	signal_mask,
+	tail_mask,
+	nucleus_seed,
+	corridor,
+	metadata,
+	background_sigma,
+	seed_sigma=5.0,
+	wing_sigma=2.5,
+	minimum_samples=20,
+	bin_window=1,
+):
+	"""Remove compact positive intensity outliers from the tail corridor."""
+	data = np.asarray(data, dtype=float)
+	signal_mask = np.asarray(signal_mask, dtype=bool)
+	tail_mask = np.asarray(tail_mask, dtype=bool)
+	nucleus_seed = np.asarray(nucleus_seed, dtype=bool)
+	corridor = np.asarray(corridor, dtype=bool)
+	if any(mask.shape != data.shape for mask in (signal_mask, tail_mask, nucleus_seed, corridor)):
+		raise ValueError("Data and artifact-cleaning masks must have matching shapes")
+	if background_sigma <= 0.0:
+		raise ValueError("background_sigma must be positive")
+	if not 0.0 < wing_sigma < seed_sigma:
+		raise ValueError("Artifact thresholds must satisfy 0 < wing_sigma < seed_sigma")
+	if minimum_samples < 1 or bin_window < 0:
+		raise ValueError("minimum_samples must be positive and bin_window must be non-negative")
+
+	angle = np.radians(float(metadata["tail_angle_deg"]))
+	axis_y, axis_x = np.sin(angle), np.cos(angle)
+	y_idx, x_idx = np.indices(data.shape)
+	dy = y_idx - float(metadata["nucleus_y"])
+	dx = x_idx - float(metadata["nucleus_x"])
+	along = dy * axis_y + dx * axis_x
+	perpendicular = -dy * axis_x + dx * axis_y
+	tail_length = float(metadata["tail_length_px"])
+	bin_size = float(metadata.get("tail_bin_size_px", max(8.0, 0.5 * metadata["nucleus_radius_px"])))
+	n_bins = max(1, int(np.ceil(tail_length / bin_size)))
+	eligible = (
+		signal_mask
+		& corridor
+		& ~nucleus_seed
+		& np.isfinite(data)
+		& (along >= 0.0)
+		& (along < tail_length + 2.0)
+	)
+
+	significance = np.full(data.shape, np.nan, dtype=float)
+	evaluated_bins = 0
+	for index in range(n_bins):
+		lo = index * bin_size
+		hi = min((index + 1) * bin_size, tail_length + 2.0)
+		target = eligible & (along >= lo) & (along < hi)
+		if not target.any():
+			continue
+
+		stats_lo = max(0.0, (index - bin_window) * bin_size)
+		stats_hi = min(tail_length + 2.0, (index + bin_window + 1) * bin_size)
+		stats_region = eligible & (along >= stats_lo) & (along < stats_hi)
+		values = data[stats_region]
+		if values.size < minimum_samples:
+			continue
+
+		local_median = float(np.median(values))
+		local_mad = float(np.median(np.abs(values - local_median)))
+		effective_sigma = max(float(background_sigma), 1.4826 * local_mad)
+		significance[target] = (data[target] - local_median) / effective_sigma
+		evaluated_bins += 1
+
+	seed_mask = eligible & (significance >= seed_sigma)
+	wing_mask = eligible & (significance >= wing_sigma)
+	wing_labels, wing_count = label(wing_mask, structure=np.ones((3, 3), dtype=bool))
+	artifact_mask = np.zeros(data.shape, dtype=bool)
+	rejected_tail_like_components = 0
+	accepted_components = 0
+	for component_label in range(1, wing_count + 1):
+		component = wing_labels == component_label
+		if not np.any(component & seed_mask):
+			continue
+		along_values = along[component]
+		perpendicular_values = perpendicular[component]
+		along_span = float(np.ptp(along_values)) if along_values.size > 1 else 0.0
+		perpendicular_span = float(np.ptp(perpendicular_values)) if perpendicular_values.size > 1 else 0.0
+		tail_like = (
+			along_span > 3.0 * bin_size
+			and along_span > 2.0 * max(perpendicular_span, 1.0)
+		)
+		if tail_like:
+			rejected_tail_like_components += 1
+			continue
+		artifact_mask |= component
+		accepted_components += 1
+
+	clean_signal_mask = signal_mask & ~artifact_mask
+	clean_tail_mask = tail_mask & ~artifact_mask
+	clean_tail_mask_no_nucleus = clean_tail_mask & ~nucleus_seed
+	metadata.update({
+		"artifact_seed_sigma": float(seed_sigma),
+		"artifact_wing_sigma": float(wing_sigma),
+		"artifact_minimum_samples": int(minimum_samples),
+		"artifact_bin_window": int(bin_window),
+		"artifact_bins_evaluated": int(evaluated_bins),
+		"artifact_seed_pixels": int(seed_mask.sum()),
+		"artifact_components": int(accepted_components),
+		"artifact_tail_like_components_rejected": int(rejected_tail_like_components),
+		"artifact_pixels_removed": int(artifact_mask.sum()),
+		"clean_signal_pixels": int(clean_signal_mask.sum()),
+		"tail_mask_pixels": int(clean_tail_mask.sum()),
+		"tail_mask_no_nucleus_pixels": int(clean_tail_mask_no_nucleus.sum()),
+	})
+	return clean_signal_mask, clean_tail_mask, clean_tail_mask_no_nucleus, artifact_mask, significance
 
 
 def plot_histogram(methods, output_path, title="Background Noise Distribution"):
@@ -616,10 +730,26 @@ def save_tail_intensity_profile(
 	}
 
 
-def save_tail_mask_products(data, signal_mask, tail_mask, tail_mask_no_nucleus,
-							nucleus_seed, corridor, metadata, day_code, output_dir):
+def save_tail_mask_products(
+	data,
+	signal_mask,
+	tail_mask,
+	tail_mask_no_nucleus,
+	artifact_mask,
+	artifact_significance,
+	nucleus_seed,
+	corridor,
+	metadata,
+	day_code,
+	output_dir,
+):
 	"""Save Boolean masks, extraction metadata, and final-mask diagnostics."""
 	import matplotlib.pyplot as plt
+
+	if np.any(tail_mask & artifact_mask) or np.any(tail_mask_no_nucleus & artifact_mask):
+		raise ValueError("Artifact pixels must be removed from both final tail masks")
+	if not np.array_equal(tail_mask_no_nucleus, tail_mask & ~nucleus_seed):
+		raise ValueError("Nucleus-removed tail mask is inconsistent with the final tail mask")
 
 	mask_path = output_dir / "method1_tail_mask.npy"
 	mask_no_nucleus_path = output_dir / "method1_tail_mask_nucleus_removed.npy"
@@ -636,6 +766,7 @@ def save_tail_mask_products(data, signal_mask, tail_mask, tail_mask_no_nucleus,
 	finite_log = log_data[np.isfinite(log_data)]
 	vmin = float(np.percentile(finite_log, 5.0))
 	vmax = float(np.percentile(finite_log, 99.9))
+	x_limits, y_limits = get_overlay_limits(corridor, metadata)
 
 	final_mask_plot = output_dir / "method1_tail_mask.png"
 	fig, ax = plt.subplots(figsize=(8, 8))
@@ -647,8 +778,41 @@ def save_tail_mask_products(data, signal_mask, tail_mask, tail_mask_no_nucleus,
 	fig.savefig(final_mask_plot, dpi=240, bbox_inches="tight", pad_inches=0.1)
 	plt.close(fig)
 
+	artifact_mask_plot = output_dir / "method1_overlapping_artifact_mask.png"
+	fig, ax = plt.subplots(figsize=(8, 8))
+	ax.imshow(artifact_mask.astype(float), origin="lower", cmap="magma", vmin=0.0, vmax=1.0)
+	ax.set_xlim(*x_limits)
+	ax.set_ylim(*y_limits)
+	ax.set_title(f"{day_code} Overlapping artifacts removed from tail")
+	ax.set_xlabel("x pixel")
+	ax.set_ylabel("y pixel")
+	fig.tight_layout()
+	fig.savefig(artifact_mask_plot, dpi=240, bbox_inches="tight", pad_inches=0.1)
+	plt.close(fig)
+
+	artifact_significance_plot = output_dir / "method1_overlapping_artifact_significance.png"
+	significance_limit = float(metadata["artifact_seed_sigma"])
+	fig, ax = plt.subplots(figsize=(8, 8))
+	im = ax.imshow(
+		np.ma.masked_invalid(artifact_significance),
+		origin="lower",
+		cmap="coolwarm",
+		vmin=-significance_limit,
+		vmax=significance_limit,
+	)
+	if artifact_mask.any():
+		ax.contour(artifact_mask.astype(float), levels=[0.5], colors="#ff00ff", linewidths=0.7)
+	ax.set_xlim(*x_limits)
+	ax.set_ylim(*y_limits)
+	ax.set_title(f"{day_code} Local tail-bin residual significance")
+	ax.set_xlabel("x pixel")
+	ax.set_ylabel("y pixel")
+	fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Local residual significance")
+	fig.tight_layout()
+	fig.savefig(artifact_significance_plot, dpi=240, bbox_inches="tight", pad_inches=0.1)
+	plt.close(fig)
+
 	overlay_plot = output_dir / "method1_tail_mask_overlay.png"
-	x_limits, y_limits = get_overlay_limits(corridor, metadata)
 	focus_width = x_limits[1] - x_limits[0]
 	focus_height = y_limits[1] - y_limits[0]
 	overlay_height = float(np.clip(10.0 * focus_height / max(focus_width, 1.0), 3.5, 8.0))
@@ -656,7 +820,9 @@ def save_tail_mask_products(data, signal_mask, tail_mask, tail_mask_no_nucleus,
 	ax.imshow(log_data, origin="lower", cmap="cividis", vmin=vmin, vmax=vmax)
 	ax.contour(signal_mask.astype(float), levels=[0.5], colors="white", linewidths=0.25, alpha=0.25)
 	ax.contour(corridor.astype(float), levels=[0.5], colors="cyan", linewidths=0.5, alpha=0.7)
-	ax.contour(tail_mask.astype(float), levels=[0.5], colors="red", linewidths=0.5)
+	ax.contour(tail_mask.astype(float), levels=[0.5], colors="red", linewidths=0.5, alpha=0.5)
+	if artifact_mask.any():
+		ax.contour(artifact_mask.astype(float), levels=[0.5], colors="#ff00ff", linewidths=0.6, alpha=0.8)
 	ax.scatter(
 		[metadata["nucleus_x"]],
 		[metadata["nucleus_y"]],
@@ -702,6 +868,8 @@ def save_tail_mask_products(data, signal_mask, tail_mask, tail_mask_no_nucleus,
 		"tail_mask_nucleus_removed_npy": mask_no_nucleus_path,
 		"tail_mask_metadata": metadata_path,
 		"tail_mask_plot": final_mask_plot,
+		"overlapping_artifact_mask_plot": artifact_mask_plot,
+		"overlapping_artifact_significance_plot": artifact_significance_plot,
 		"tail_mask_overlay": overlay_plot,
 		"tail_mask_nucleus_removed_plot": no_nucleus_plot,
 	}
@@ -770,6 +938,10 @@ def main():
 	parser.add_argument("--nucleus-search-fraction", type=float, default=0.1)
 	parser.add_argument("--tail-closing-iterations", type=int, default=1)
 	parser.add_argument("--tail-dilation-iterations", type=int, default=0)
+	parser.add_argument("--artifact-seed-sigma", type=float, default=5.0)
+	parser.add_argument("--artifact-wing-sigma", type=float, default=2.5)
+	parser.add_argument("--artifact-min-bin-pixels", type=int, default=20)
+	parser.add_argument("--artifact-bin-window", type=int, default=1)
 	args = parser.parse_args()
 	matplotlib.use("Agg")
 
@@ -828,11 +1000,28 @@ def main():
 		closing_iterations=args.tail_closing_iterations,
 		dilation_iterations=args.tail_dilation_iterations,
 	)
+	clean_signal_mask, tail_mask, tail_mask_no_nucleus, artifact_mask, artifact_significance = (
+		remove_overlapping_artifacts(
+			data,
+			method1["signal_mask"],
+			tail_mask,
+			nucleus_seed,
+			corridor,
+			tail_metadata,
+			method1["robust_sigma_1p4826_mad"],
+			seed_sigma=args.artifact_seed_sigma,
+			wing_sigma=args.artifact_wing_sigma,
+			minimum_samples=args.artifact_min_bin_pixels,
+			bin_window=args.artifact_bin_window,
+		)
+	)
 	tail_product_paths = save_tail_mask_products(
 		data,
-		method1["signal_mask"],
+		clean_signal_mask,
 		tail_mask,
 		tail_mask_no_nucleus,
+		artifact_mask,
+		artifact_significance,
 		nucleus_seed,
 		corridor,
 		tail_metadata,
