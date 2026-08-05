@@ -8,6 +8,7 @@ import pandas as pd
 
 
 SPEED_DSB_MAX = 0.2504  # m/s
+PLOT_NAME = "distance_radius_multi_epoch.png"
 OKABE_ITO_COLORS = [
 	"#0072B2",  # blue
 	"#D55E00",  # vermillion
@@ -143,7 +144,6 @@ def process_day(day_code, data_dir, run_numbers, t0_df, speed_limit=SPEED_DSB_MA
 
 
 def export_day_csv(df, output_dir, day_code):
-	os.makedirs(output_dir, exist_ok=True)
 	csv_path = os.path.join(output_dir, f"{day_code}_radius_distance.csv")
 	df.to_csv(csv_path, index=False)
 	print(f"Saved CSV: {csv_path}", flush=True)
@@ -152,12 +152,11 @@ def export_day_csv(df, output_dir, day_code):
 
 def plot_multi_epoch_radius_distance(
 	day_frames,
-	output_dir,
+	plot_path,
 	speed_limit,
 	metric_col="distance_centroid_m",
 	variance_col=None,
 ):
-	os.makedirs(output_dir, exist_ok=True)
 	plt.figure(figsize=(8, 6))
 
 	for color_idx, (day_code, df) in enumerate(day_frames.items()):
@@ -217,7 +216,6 @@ def plot_multi_epoch_radius_distance(
 		plt.legend()
 	plt.tight_layout()
 
-	plot_path = os.path.join(output_dir, "distance_radius_multi_epoch_8.png")
 	plt.savefig(plot_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
 	plt.close()
 	print(f"Saved plot: {plot_path}", flush=True)
@@ -258,6 +256,11 @@ def build_arg_parser():
 		help="Directory for CSV outputs and the combined figure.",
 	)
 	parser.add_argument(
+		"--plot-name",
+		default=PLOT_NAME,
+		help="Output image name.",
+	)
+	parser.add_argument(
 		"--speed-limit",
 		type=float,
 		default=SPEED_DSB_MAX,
@@ -268,6 +271,7 @@ def build_arg_parser():
 
 def main():
 	args = build_arg_parser().parse_args()
+	os.makedirs(args.output_dir, exist_ok=True)
 
 	run_numbers = range(args.start, args.stop + 1, args.step)
 	t0_df = get_t0_speed_dsb(args.t0_file)
@@ -283,9 +287,10 @@ def main():
 		export_day_csv(df, args.output_dir, day_code)
 		day_frames[day_code] = df
 
+	plot_path = os.path.join(args.output_dir, args.plot_name)
 	plot_multi_epoch_radius_distance(
 		day_frames,
-		args.output_dir,
+		plot_path,
 		args.speed_limit,
 		"distance_centroid_m",
 		"distance_variance_particle_m2",
@@ -296,11 +301,12 @@ if __name__ == "__main__":
 	main()
 """
 	python plot_size_sorting_distance.py \
-	--day-codes day_1.14 day_5.70 day_11.86 day_14.91 day_64.44 day_78.65 \
+	--day-codes day_1.14 day_5.70 day_11.86 day_14.91 day_64.44 day_78.65 day_83.77 day_131.29 \
 	--data-root /Users/linfel/didymos/data_high_shortterm_snapshot_data \
 	--dir-suffix _bldrm \
 	--t0-file /Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl \
 	--start 1 --stop 50 \
 	--output-dir /Users/linfel/didymos/shortterm_anal/size_sort \
+	--plot-name distance_radius_multi_epoch_9.png \
 	--speed-limit 0.2504
 """
