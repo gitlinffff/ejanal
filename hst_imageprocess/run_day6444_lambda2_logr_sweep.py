@@ -13,9 +13,9 @@ import plot_wr_fit_slope as plot
 ROOT = Path("/Users/linfel/um_research/didymos")
 DAY_CODE = "day_64.44"
 START = 370
-STOPS = [480, 500]
+STOPS = [500]
 STEPS = [2, 1]
-LAMBDA_SECOND_VALUES = [0.0, 1e-6, 1e-5, 3e-5, 7e-5, 1e-4]
+LAMBDA_SECOND_VALUES = [0.0, 1e-5, 5e-5, 1e-4, 5e-4]
 SAVE_FIT_H5 = True
 TILE_WIDTH = 1200
 TILE_HEIGHT = 930
@@ -23,9 +23,13 @@ TILE_HEIGHT = 930
 
 HST_FILE = ROOT / "hst_raw_JianyangLi" / fit.day_hstfile_mapping[DAY_CODE]
 SIMULATION_DIR = ROOT / "data_high_longterm_snapshot_data" / f"{DAY_CODE}_interp"
-ROI_FILE = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_tailmask_1_0.01_2" / "method1_tail_mask_nucleus_removed.npy"
-BG_NOISE_FILE = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_tailmask_1_0.01_2" / "background_noise_method_comparison.csv"
+
+BG_ROI_ROOT = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_dilate1_tailmask_new"
+ROI_FILE = BG_ROI_ROOT / "method1_tail_mask_nucleus_removed.npy"
+BG_NOISE_FILE = BG_ROI_ROOT / "background_noise_method_comparison.csv"
+
 LONGTERM_DIR = ROOT / "longterm_anal"
+SWEEP_DIR = LONGTERM_DIR / f"{DAY_CODE}_dilate1_LinearChi2_Lam2_Sweep"
 
 
 def value_label(value):
@@ -33,10 +37,7 @@ def value_label(value):
 
 
 def output_dir(lambda_second):
-	return LONGTERM_DIR / (
-		f"{DAY_CODE}_AutoMask_NuclRm_LinearChi2_Reg_"
-		f"Lam2_{value_label(lambda_second)}"
-	)
+	return SWEEP_DIR / f"Lam2_{value_label(lambda_second)}"
 
 
 def get_sigma_bg(csv_file):
@@ -84,12 +85,8 @@ def make_lambda2_comparison(stop):
 				),
 			)
 
-	summary_dir = LONGTERM_DIR / (
-		f"{DAY_CODE}_AutoMask_NuclRm_LinearChi2_Reg_"
-		"Lam2_Sweep"
-	)
-	summary_dir.mkdir(parents=True, exist_ok=True)
-	path = summary_dir / f"wr_{START}-{stop}_lambda2_by_step_montage.png"
+	SWEEP_DIR.mkdir(parents=True, exist_ok=True)
+	path = SWEEP_DIR / f"wr_{START}-{stop}_lambda2_by_step_montage.png"
 	canvas.save(path)
 	return path
 
@@ -97,6 +94,7 @@ def make_lambda2_comparison(stop):
 def main():
 	fit.REGULARIZATION_MODE = "second_difference_log_weight"
 	plot.TRUE_REFERENCE = None
+	SWEEP_DIR.mkdir(parents=True, exist_ok=True)
 
 	for lambda_second in LAMBDA_SECOND_VALUES:
 		fit.REG_LAMBDA_SECOND = lambda_second

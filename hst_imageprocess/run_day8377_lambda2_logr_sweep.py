@@ -1,5 +1,6 @@
 """Sweep spacing-aware second-derivative regularization for HST day 64.44."""
 
+import csv
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -12,16 +13,23 @@ import plot_wr_fit_slope as plot
 ROOT = Path("/Users/linfel/um_research/didymos")
 DAY_CODE = "day_83.77"
 START = 360
-STOPS = (480, 490, 500)
-STEPS = (8, 4, 2, 1)
-LAMBDA_SECOND_VALUES = (0.0, 1e-6, 1e-5, 3e-5, 7e-5, 1e-4)
+STOPS = [500]
+STEPS = [2, 1]
+LAMBDA_SECOND_VALUES = [0.0, 1e-5, 5e-5, 1e-4, 5e-4]
+SAVE_FIT_H5 = True
 TILE_WIDTH = 1200
 TILE_HEIGHT = 930
 
+
 HST_FILE = ROOT / "hst_raw_JianyangLi" / fit.day_hstfile_mapping[DAY_CODE]
 SIMULATION_DIR = ROOT / "data_high_longterm_snapshot_data" / f"{DAY_CODE}_interp"
-ROI_FILE = ROOT / "longterm_anal" / DAY_CODE / "mask_auto" / f"{DAY_CODE}_tail_mask_NuclRm.npy"
+
+BG_ROI_ROOT = ROOT / "hst_noise_analysis" / f"{DAY_CODE}_bg_noise_dilate1_tailmask_new"
+ROI_FILE = BG_ROI_ROOT / "method1_tail_mask_nucleus_removed.npy"
+BG_NOISE_FILE = BG_ROI_ROOT / "background_noise_method_comparison.csv"
+
 LONGTERM_DIR = ROOT / "longterm_anal"
+SWEEP_DIR = LONGTERM_DIR / f"{DAY_CODE}_dilate1_LinearChi2_Lam2_Sweep"
 
 
 def value_label(value):
@@ -29,16 +37,25 @@ def value_label(value):
 
 
 def output_dir(lambda_second):
-	return LONGTERM_DIR / (
-		f"{DAY_CODE}_AutoMask_NuclRm_LogFit_Reg_"
-		f"Lam2_{value_label(lambda_second)}"
+	return SWEEP_DIR / f"Lam2_{value_label(lambda_second)}"
+
+
+def get_sigma_bg(csv_file):
+	with open(csv_file, newline="", encoding="utf-8") as handle:
+		for row in csv.DictReader(handle):
+			if row["method"] == "method1_iterative_robust_median_mad":
+				return float(row["noise_std"])
+
+	raise ValueError(
+		"Row 'method1_iterative_robust_median_mad' not found in "
+		f"{csv_file}"
 	)
 
 
 def make_lambda2_comparison(stop):
 	padding = 18
 	title_height = 42
-	steps = (1, 2, 4, 8)
+	steps = STEPS[::-1]
 	font = montage.load_font(30)
 	canvas = Image.new(
 		"RGB",
@@ -68,12 +85,8 @@ def make_lambda2_comparison(stop):
 				),
 			)
 
-	summary_dir = LONGTERM_DIR / (
-		f"{DAY_CODE}_AutoMask_NuclRm_LogFit_Reg_"
-		"Lam2_Sweep"
-	)
-	summary_dir.mkdir(parents=True, exist_ok=True)
-	path = summary_dir / f"wr_{START}-{stop}_lambda2_by_step_montage.png"
+	SWEEP_DIR.mkdir(parents=True, exist_ok=True)
+	path = SWEEP_DIR / f"wr_{START}-{stop}_lambda2_by_step_montage.png"
 	canvas.save(path)
 	return path
 
@@ -81,6 +94,7 @@ def make_lambda2_comparison(stop):
 def main():
 	fit.REGULARIZATION_MODE = "second_difference_log_weight"
 	plot.TRUE_REFERENCE = None
+	SWEEP_DIR.mkdir(parents=True, exist_ok=True)
 
 	for lambda_second in LAMBDA_SECOND_VALUES:
 		fit.REG_LAMBDA_SECOND = lambda_second
@@ -98,7 +112,8 @@ def main():
 					stop=stop,
 					step=step,
 					remark=f"step{step}",
-					save_fit_h5=False,
+					save_fit_h5=SAVE_FIT_H5,
+					sigma_bg=get_sigma_bg(str(BG_NOISE_FILE)),
 				)
 
 		plot.process_base_dir(str(parent))
