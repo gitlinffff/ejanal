@@ -1,0 +1,361 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{listings}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible
+}
+
+\title{Background, Noise, Signal, and Cometary-Tail Mask Algorithms}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Purpose and Processing Flow}
+
+This document summarizes the primary algorithms implemented in
+\texttt{fit\_artif/background\_noise\_iterate.py}.  Starting from a calibrated
+two-dimensional HST image, the script estimates the background level and noise,
+constructs a thresholded signal mask, detects the comet nucleus and tail, rejects
+unrelated artifacts, and writes the final two-dimensional Boolean tail masks.
+The principal processing chain is
+\begin{equation}
+  I(x,y)
+  \longrightarrow (b,\sigma_{\mathrm{rob}})
+  \longrightarrow M_{\mathrm{sig}}
+  \longrightarrow (\bm{n},\hat{\bm{u}},C)
+  \longrightarrow M_{\mathrm{tail}},
+\end{equation}
+where (I) is the HST image, (b) is the background level,
+\(\sigma_{\mathrm{rob}}\) is the robust background scale,
+\(M_{\mathrm{sig}}\) is the signal mask, \(\bm{n}\) is the nucleus position,
+\(\hat{\bm{u}}\) is the tail-axis direction, (C) is the tail corridor, and
+\(M_{\mathrm{tail}}\) is the final tail mask.
+
+\section{Input Image and Finite-Pixel Mask}
+
+The image is read from the primary FITS HDU and converted to floating point.
+Let
+\begin{equation}
+  F(x,y) = \begin{cases}
+    1, & I(x,y)\text{ is finite},\\
+    0, & \text{otherwise}.
+  \end{cases}
+\end{equation}
+All background and signal calculations exclude NaN and infinite pixels.  The
+script also reports image-shape, blank-value, negative-pixel, and zero-pixel
+diagnostics before mask construction.
+
+\section{Iterative Robust Background and Noise Estimation}
+
+\subsection{Initialization}
+
+Method 1 is the primary estimator used to generate the signal mask.  It begins
+with all finite pixels as the candidate background region:
+\begin{equation}
+  B_0(x,y) = F(x,y).
+\end{equation}
+
+\subsection{Median--MAD iteration}
+
+At iteration (k), the background level is the median of the pixels currently
+classified as background:
+\begin{equation}
+  b_k = \operatorname{median}\{I(x,y):B_k(x,y)=1\}.
+\end{equation}
+The median absolute deviation (MAD) and its Gaussian-equivalent robust scale are
+\begin{align}
+  \operatorname{MAD}_k
+    &= \operatorname{median}\{|I(x,y)-b_k|:B_k(x,y)=1\},\\
+  \sigma_{\mathrm{rob},k}
+    &= 1.4826\,\operatorname{MAD}_k.
+\end{align}
+For a clipping parameter (c), whose default is (c=3), the next background
+mask is
+\begin{equation}
+  B_{k+1}(x,y)
+  = F(x,y)\,\bm{1}\!\left(|I(x,y)-b_k|
+    \leq c\,\sigma_{\mathrm{rob},k}\right).
+\end{equation}
+This symmetric clipping removes positive sources as well as sufficiently large
+negative excursions.  The iteration stops when the configured maximum number of
+iterations is reached or when
+\begin{equation}
+  |b_k-b_{k-1}| \leq \epsilon,
+\end{equation}
+where \(\epsilon\) is the convergence tolerance.
+
+After convergence, the script recomputes (b), MAD, and
+\(\sigma_{\mathrm{rob}}\) from the final background mask.  It also forms
+background-subtracted noise samples
+\begin{equation}
+  n_i=I_i-b,\qquad I_i\in B_{\mathrm{final}},
+\end{equation}
+and reports their population standard deviation
+\begin{equation}
+  \sigma_{\mathrm{noise}}
+  =\sqrt{\frac{1}{N}\sum_{i=1}^{N}(n_i-\bar n)^2}.
+\end{equation}
+The robust MAD scale determines the signal threshold, while the direct standard
+deviation of the retained noise samples is reported for downstream fitting.
+
+\subsection{Diagnostic comparison estimators}
+
+Method 2 computes the mean, median, and standard deviation directly from all
+finite image pixels, without clipping.  A third summary reports the same
+whole-image finite-pixel statistics.  These estimators are diagnostic controls;
+they are more sensitive to the comet, stars, cosmic rays, and detector artifacts
+and are not used to generate the primary signal mask.
+
+\section{Signal-Mask Generation}
+
+The final robust detection threshold is
+\begin{equation}
+  T_{\mathrm{sig}}=b+c\,\sigma_{\mathrm{rob}}.
+\end{equation}
+The two-dimensional Boolean signal mask is then
+\begin{equation}
+  M_{\mathrm{sig}}(x,y)
+  =F(x,y)\,\bm{1}\!\left(I(x,y)>T_{\mathrm{sig}}\right).
+\end{equation}
+Thus every signal pixel is a positive excursion exceeding the robust threshold.
+At this stage the mask contains the comet and tail, but it can also contain
+stars, cosmic-ray trails, detector boundaries, and isolated noise islands.
+
+\section{Nucleus Detection}
+
+The script assumes that the tracked comet lies within a configurable central
+fraction of the image; the default search fraction is (0.5) along each image
+dimension.  It computes the Euclidean distance transform of the signal mask,
+\begin{equation}
+  D(x,y)=\operatorname{dist}\bigl((x,y),\neg M_{\mathrm{sig}}\bigr),
+\end{equation}
+and chooses the largest value inside the central search region:
+\begin{equation}
+  \bm{n}=(x_n,y_n)=\arg\max_{(x,y)\in\mathrm{central}}D(x,y).
+\end{equation}
+This selects the center of the thickest central signal feature.  It is less
+sensitive than a brightest-pixel search to isolated hot pixels and thin trails.
+The nucleus core radius is (D(\bm{n})), and the working nucleus-seed radius is
+\begin{equation}
+  R_n=\max\left(6,\,2D(\bm{n})\right).
+\end{equation}
+
+\section{Nucleus-Connected Component and Initial Artifact Rejection}
+
+A (3\times3) binary closing is applied to (M_{\mathrm{sig}}), using the
+configured number of closing iterations.  This bridges small holes or breaks
+near the nucleus and inner tail.  The closed mask is labeled using
+eight-connectivity.  Among the labels intersecting the circular nucleus seed,
+the script selects the label with the largest seed overlap.
+
+This step immediately rejects disconnected stars, detector edges, and unrelated
+trails when estimating the tail geometry.  The selected closed component is
+intersected with the original signal mask, so synthetic closing pixels do not
+enter the direction and width measurements.
+
+\section{Tail-Axis Estimation by Principal-Component Analysis}
+
+Let the selected component pixels outside (1.5R_n) be represented by offsets
+from the nucleus,
+\begin{equation}
+  \bm{q}_i=\begin{bmatrix}y_i-y_n\\x_i-x_n\end{bmatrix}.
+\end{equation}
+The script computes their covariance matrix and selects the eigenvector
+corresponding to the largest eigenvalue.  This unit eigenvector is the dominant
+elongation direction of the nucleus-connected signal and defines the provisional
+tail axis \(\hat{\bm{u}}\).
+
+Because an eigenvector has an arbitrary sign, the two directions are compared
+using robust 99.5-percentile extents.  The sign is chosen so that the longer side
+is the positive, downstream tail direction.
+
+For every image pixel, the along-axis and perpendicular coordinates are
+\begin{align}
+  s(x,y) &= (y-y_n)u_y+(x-x_n)u_x,\\
+  p(x,y) &= -(y-y_n)u_x+(x-x_n)u_y.
+\end{align}
+
+\section{Adaptive Tail-Corridor Width}
+
+Only nucleus-connected support pixels satisfying
+\begin{equation}
+  s>3R_n
+\end{equation}
+are used to estimate the tail width, which reduces contamination from the broad
+nucleus and its short diffraction spikes.  The representative tail half-width is
+the 99th percentile of the absolute perpendicular offsets:
+\begin{equation}
+  W=\operatorname{clip}\!\left(
+    P_{99}(|p|),\,6,\,0.06\min(N_y,N_x)
+  \right).
+\end{equation}
+Here (N_y\) and (N_x\) are the image dimensions.  The lower and upper bounds
+prevent an unrealistically narrow or image-scale corridor.
+
+Let (S_{\max}) be the distance from the nucleus to the image boundary along the
+positive tail direction.  The local corridor half-width grows downstream as
+\begin{equation}
+  W_{\mathrm{local}}(s)
+  =\max(6,0.45W)+0.55W\,
+    \operatorname{clip}\!\left(\frac{s}{S_{\max}},0,1\right).
+\end{equation}
+The provisional search corridor is
+\begin{equation}
+  C_{\mathrm{search}}(x,y)
+  =\bm{1}\!\left(
+    -R_n\leq s\leq S_{\max},\quad
+    |p|\leq W_{\mathrm{local}}(s)
+  \right).
+\end{equation}
+The corridor suppresses artifacts that are spatially inconsistent with the
+estimated tail direction, even when those artifacts are bright.
+
+\section{Tail-Length Determination}
+
+The corridor is divided into downstream radial bins with length
+\begin{equation}
+  \Delta s=\max(8,0.5R_n).
+\end{equation}
+Let the global signal-pixel density be
+\begin{equation}
+  \rho_{\mathrm{global}}
+  =\frac{\sum_{x,y}M_{\mathrm{sig}}(x,y)}{N_xN_y}.
+\end{equation}
+The minimum active-bin density is
+\begin{equation}
+  \rho_{\min}=\max(0.06,4\rho_{\mathrm{global}}).
+\end{equation}
+A radial bin is active when the fraction of signal pixels inside its corridor
+region is at least \(\rho_{\min}\).  After tail signal has first been observed,
+the scan stops at four consecutive inactive bins.  The final tail length
+\(L_{\mathrm{tail}}\) is the downstream edge of the last active bin before that
+termination.  The final corridor is
+\begin{equation}
+  C=C_{\mathrm{search}}\cap\{s\leq L_{\mathrm{tail}}+2\}.
+\end{equation}
+Allowing up to three consecutive inactive bins permits short threshold gaps
+without extending the corridor indefinitely through background.
+
+\section{Signal-Island Selection and Artifact Removal}
+
+Candidate pixels are first restricted to both the original signal mask and the
+final corridor:
+\begin{equation}
+  M_{\mathrm{cand}}=M_{\mathrm{sig}}\cap C.
+\end{equation}
+The candidate mask is labeled using eight-connectivity.  For candidate island
+\(j\), let (A_j) be its number of pixels and let
+\begin{equation}
+  \Delta s_j=\max_{(x,y)\in j}s(x,y)-\min_{(x,y)\in j}s(x,y)
+\end{equation}
+be its span parallel to the tail axis.  The implemented minimum span is
+\begin{equation}
+  \Delta s_{\min}=\max(10,0.35R_n).
+\end{equation}
+An island is retained when it intersects the nucleus seed, or when
+\begin{equation}
+  A_j\geq10
+  \quad\text{and}\quad
+  \Delta s_j\geq\Delta s_{\min}.
+\end{equation}
+This removes small compact islands while preserving sufficiently large,
+tail-aligned fragments.  The test does not require an island to touch the center
+axis; it only requires the island to lie inside the corridor and to have enough
+area and longitudinal extent.
+
+The retained islands are selected independently.  Therefore the current
+algorithm is not a nearest-neighbor chain: a compact intermediate island can be
+rejected while a farther elongated island is accepted.  This behavior is an
+important distinction when interpreting apparent gaps in the final mask.
+
+\section{Final Morphology and Tail Masks}
+
+After island selection, the accepted mask is dilated with a (3\times3)
+structuring element for the configured number of iterations and clipped to the
+corridor:
+\begin{equation}
+  M_{\mathrm{tail}}
+  =\operatorname{dilate}(M_{\mathrm{accepted}})\cap C.
+\end{equation}
+The original signal pixels inside the nucleus seed are then restored.  With a
+positive dilation count, the final tail mask can contain neighboring corridor
+pixels that were not members of the original signal mask.  With zero dilation
+iterations, the final mask remains a subset of (M_{\mathrm{sig}}\).
+
+The companion nucleus-removed mask is
+\begin{equation}
+  M_{\mathrm{tail,no\ nucleus}}
+  =M_{\mathrm{tail}}\cap\neg M_{\mathrm{nucleus}}.
+\end{equation}
+Both masks remain two-dimensional Boolean arrays with the same shape as the HST
+image; they are not flattened before being saved.
+
+\section{Artifact-Rejection Summary}
+
+The artifact-removal mechanisms operate at several complementary stages:
+\begin{enumerate}[leftmargin=*]
+  \item The robust median--MAD iteration prevents bright sources and outliers
+        from dominating the background and noise estimate.
+  \item The central distance-transform search avoids selecting most edge
+        artifacts as the nucleus.
+  \item Nucleus-seeded connected-component selection isolates the comet for
+        direction and width estimation.
+  \item PCA identifies the dominant elongated direction rather than individual
+        bright pixels.
+  \item The adaptive corridor rejects signals with incompatible position or
+        orientation.
+  \item Radial density and gap termination prevent indefinite extension through
+        sparse background detections.
+  \item Minimum island area and longitudinal span reject small compact islands
+        remaining inside the corridor.
+  \item Final dilation is clipped to the corridor, preventing unconstrained
+        growth into surrounding artifacts.
+\end{enumerate}
+
+\section{Primary Parameters}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Parameter or constant & Default & Role \\
+\midrule
+\texttt{clip\_sigma} & (3) & Median--MAD clipping and signal threshold \\
+\texttt{max\_iterations} & (10) & Maximum background iterations \\
+\texttt{nucleus\_search\_fraction} & (0.5) & Central nucleus-search region \\
+\texttt{tail\_closing\_iterations} & (1) & Bridge initial nucleus-component gaps \\
+\texttt{tail\_dilation\_iterations} & (1) & Expand accepted tail islands \\
+Tail-width percentile & (99\) & Robust half-width estimate \\
+Minimum active-bin density & \(\max(0.06,4\rho_{\mathrm{global}})\) & Tail-length support \\
+Allowed inactive bins & (3) & Gaps tolerated before termination \\
+Minimum island area & (10) pixels & Reject small components \\
+Minimum island span & \(\max(10,0.35R_n)\) & Reject compact components \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Saved Products}
+
+The principal mask products are
+\begin{itemize}[leftmargin=*]
+  \item \texttt{method1\_tail\_mask.npy}: final 2D Boolean tail mask with the
+        nucleus retained;
+  \item \texttt{method1\_tail\_mask\_nucleus\_removed.npy}: final 2D Boolean
+        tail mask with the nucleus seed removed;
+  \item \texttt{method1\_tail\_mask\_metadata.json}: nucleus location, radius,
+        tail angle, length, width, component counts, and mask-pixel counts;
+  \item binary-mask and high-resolution focused overlay plots for visual quality
+        control.
+\end{itemize}
+
+\end{document}
