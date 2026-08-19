@@ -5,9 +5,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 DEFAULT_PARTICLE_COUNT = 100000
-DEFAULT_THETA_DEG = 65.0
+DEFAULT_THETA_DEG = (60.0, 70.0)
 DEFAULT_MU_MPS = 0.14       # mean speed
 DEFAULT_SIGMA_MPS = 0.0133  # sigma
+DEFAULT_ESCAPE_SPEED_MPS = 0.14
 DEFAULT_RADIUS_MIN_M = 3.55648031e-04
 DEFAULT_RADIUS_MAX_M = 5.96362332e-03
 DEFAULT_DENSITY_GCC = 3.0
@@ -16,9 +17,34 @@ DEFAULT_SRP_DIR = np.array(
     [7.619890838370746e-01, 6.304187821932250e-01, 1.481377574123046e-01],
     dtype=float,
 )
+#DEFAULT_SRP_DIR = np.array(
+#    [0.0, 1.0, 0.0],
+#    dtype=float,
+#)
 DEFAULT_SEED = 0
-DEFAULT_OUTPUT = Path("/Users/linfel/didymos/scix-ej/workspace/dust_uniform_radius.txt")
-DEFAULT_PLOT_OUTPUT = Path("/Users/linfel/didymos/scix-ej/workspace/velocity_distribution.png")
+DEFAULT_OUTDIR = Path("/Users/linfel/didymos/conegen/test_conegen1")
+DUST_OUTPUT = DEFAULT_OUTDIR / "dust_uniform_radius.txt"
+DEFAULT_PLOT_OUTPUT = DEFAULT_OUTDIR / "velocity_distribution.png"
+
+
+def sample_cone_directions(rng, n, theta_deg=DEFAULT_THETA_DEG):
+    """Sample unit vectors uniformly in solid angle between two cone angles."""
+    theta1_deg, theta2_deg = theta_deg
+    if not 0.0 <= theta1_deg <= theta2_deg <= 180.0:
+        raise ValueError("Cone angles must satisfy 0 <= theta1 <= theta2 <= 180 degrees.")
+
+    theta1, theta2 = np.radians([theta1_deg, theta2_deg])
+    cos_theta = rng.uniform(np.cos(theta2), np.cos(theta1), n)
+    phi = rng.uniform(0.0, 2.0 * np.pi, n)
+    sin_theta = np.sqrt(np.maximum(0.0, 1.0 - cos_theta**2))
+
+    return np.column_stack(
+        [
+            sin_theta * np.cos(phi),
+            -cos_theta,
+            sin_theta * np.sin(phi),
+        ]
+    )
 
 
 def generate_ejecta_velocities(
@@ -28,50 +54,72 @@ def generate_ejecta_velocities(
     mu=DEFAULT_MU_MPS,
     sigma=DEFAULT_SIGMA_MPS,
 ):
-    """Generate cone-aligned initial velocities in m/s."""
-    theta = np.radians(theta_deg)
-    phi = rng.uniform(0.0, 2.0 * np.pi, n)
+    """Generate Gaussian speeds with cone-aligned directions in m/s."""
+    directions = sample_cone_directions(rng, n, theta_deg)
     v_mag = rng.normal(mu, sigma, n)
+    return v_mag[:, None] * directions
 
-    vx = v_mag * np.sin(theta) * np.cos(phi)
-    vy = -v_mag * np.cos(theta)
-    vz = v_mag * np.sin(theta) * np.sin(phi)
-    return np.column_stack([vx, vy, vz])
+
+def generate_ejecta_velocities_VSD(
+    rng,
+    radii_m,
+    kappa,
+    gamma,
+    theta_deg=DEFAULT_THETA_DEG,
+    escape_speed_mps=DEFAULT_ESCAPE_SPEED_MPS,
+):
+    """Generate cone-aligned velocities using the radius-dependent VSD."""
+    radii_m = np.asarray(radii_m, dtype=float)
+    if np.any(radii_m <= 0.0):
+        raise ValueError("Particle radii must all be positive.")
+    if kappa < 0.0:
+        raise ValueError("kappa must be non-negative.")
+
+    n = radii_m.size
+    directions = sample_cone_directions(rng, n, theta_deg)
+    rho = rng.uniform(0.0, 1.0, n)
+    v_radius = kappa * radii_m ** (-gamma)
+    v_mag = escape_speed_mps + rho * v_radius
+    return v_mag[:, None] * directions
+
 
 
 def plot_velocity_density(V, output_path=DEFAULT_PLOT_OUTPUT, srp_dir=DEFAULT_SRP_DIR):
-    """Decompose velocity into SRP-aligned components and save a 2D density plot."""
-    n_hat = srp_dir / np.linalg.norm(srp_dir)
-    v_para = np.dot(V, n_hat)
-    v_perp = np.linalg.norm(V - np.outer(v_para, n_hat), axis=1)
+	"""Decompose velocity into SRP-aligned components and save a 2D density plot."""
+	speed = np.linalg.norm(V, axis=1)
+	n_hat = srp_dir / np.linalg.norm(srp_dir)
+	v_para = np.dot(V, n_hat)
+	v_perp = np.linalg.norm(V - np.outer(v_para, n_hat), axis=1)
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+	output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    plt.figure(figsize=(8, 6), dpi=100)
-    lim = 0.5
-    resolution = 0.001 # m/s per bin
-    nx = int((2 * lim) / resolution); ny = int(lim / resolution)
+	plt.figure(figsize=(8, 6), dpi=100)
+#	lim = 0.5
+	lim = speed.max() * 1.05
+	resolution = 0.001 # m/s per bin
+	nx = int((2 * lim) / resolution); ny = int(lim / resolution)
 
-    plt.hist2d(v_para, v_perp, bins=[nx,ny], range=[[-lim, lim], [0, lim]], cmap="turbo")
-    plt.colorbar(label="Particle Count")
-    plt.xlabel(r"$v_{parallel}$ (m/s)")
-    plt.ylabel(r"$v_{perpendicular}$ (m/s)")
-    plt.title("Ejecta Velocity Density (Relative to SRP Direction)")
-    plt.gca().set_aspect('equal', adjustable='box')
-    plt.grid(alpha=0.3)
-    plt.savefig(output_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
-    plt.close()
+	plt.hist2d(v_para, v_perp, bins=[nx,ny], range=[[-lim, lim], [0, lim]], cmap="turbo")
+	plt.colorbar(label="Particle Count")
+	plt.xlabel(r"$v_{parallel}$ (m/s)")
+	plt.ylabel(r"$v_{perpendicular}$ (m/s)")
+	plt.title("Ejecta Velocity Density (Relative to SRP Direction)")
+	plt.gca().set_aspect('equal', adjustable='box')
+	plt.grid(alpha=0.3)
+	plt.savefig(output_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
+	plt.close()
 
 
 def build_dust_table(
-    rng,
     velocities_mps,
-    n=DEFAULT_PARTICLE_COUNT,
-    radius_min_m=DEFAULT_RADIUS_MIN_M,
-    radius_max_m=DEFAULT_RADIUS_MAX_M,
+    radii_m,
 ):
     """Build a 9-column dust file table in cgs units."""
-    radii_m = rng.uniform(radius_min_m, radius_max_m, n)
+    radii_m = np.asarray(radii_m, dtype=float)
+    n = len(radii_m)
+    if velocities_mps.shape != (n, 3):
+        raise ValueError("velocities_mps must have shape (len(radii_m), 3).")
+
     positions_m = np.repeat(DEFAULT_POSITION_M[None, :], n, axis=0)
     ids = np.arange(1, n + 1, dtype=float)
 
@@ -104,10 +152,10 @@ def parse_args():
         )
     )
     parser.add_argument(
-        "--output",
+        "--outdir",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help=f"Output path for the dust file. Default: {DEFAULT_OUTPUT}",
+        default=DEFAULT_OUTDIR,
+        help=f"Directory for generated files. Default: {DEFAULT_OUTDIR}",
     )
     parser.add_argument(
         "--count",
@@ -122,29 +170,101 @@ def parse_args():
         help=f"Seed for reproducible sampling. Default: {DEFAULT_SEED}",
     )
     parser.add_argument(
-        "--plot",
-        action="store_true",
-        help="Save a 2D velocity-density plot using the default SRP direction.",
+        "--velocity-method",
+        choices=("gaussian", "vsd"),
+        default="vsd",
+        help="Velocity generation method. Default: vsd",
     )
     parser.add_argument(
-        "--plot-output",
-        type=Path,
-        default=DEFAULT_PLOT_OUTPUT,
-        help=f"Output path for the velocity plot. Default: {DEFAULT_PLOT_OUTPUT}",
+        "--kappa",
+        type=float,
+        help="VSD coefficient in v_radius = kappa * radius**(-gamma).",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--gamma",
+        type=float,
+        help="VSD exponent in v_radius = kappa * radius**(-gamma).",
+    )
+    parser.add_argument(
+        "--escape-speed",
+        type=float,
+        default=DEFAULT_ESCAPE_SPEED_MPS,
+        help=f"Escape speed in m/s used by the VSD method. Default: {DEFAULT_ESCAPE_SPEED_MPS}",
+    )
+    parser.add_argument(
+        "--theta1",
+        type=float,
+        default=DEFAULT_THETA_DEG[0],
+        help=f"Inner cone half-angle in degrees. Default: {DEFAULT_THETA_DEG[0]}",
+    )
+    parser.add_argument(
+        "--theta2",
+        type=float,
+        default=DEFAULT_THETA_DEG[1],
+        help=f"Outer cone half-angle in degrees. Default: {DEFAULT_THETA_DEG[1]}",
+    )
+    parser.add_argument(
+        "--plot",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save a 2D velocity-density plot using the default SRP direction.",
+    )
+    args = parser.parse_args()
+    if args.count <= 0:
+        parser.error("--count must be positive")
+    if args.velocity_method == "vsd" and (args.kappa is None or args.gamma is None):
+        parser.error("--kappa and --gamma are required with --velocity-method vsd")
+    if args.kappa is not None and args.kappa < 0.0:
+        parser.error("--kappa must be non-negative")
+    if args.escape_speed < 0.0:
+        parser.error("--escape-speed must be non-negative")
+    if not 0.0 <= args.theta1 <= args.theta2 <= 180.0:
+        parser.error("cone angles must satisfy 0 <= theta1 <= theta2 <= 180")
+    return args
 
 
 def main():
     args = parse_args()
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    dust_output = args.outdir / DUST_OUTPUT.name
+    plot_output = args.outdir / DEFAULT_PLOT_OUTPUT.name
+
     rng = np.random.default_rng(args.seed)
-    velocities_mps = generate_ejecta_velocities(rng, n=args.count)
+    radii_m = rng.uniform(
+        DEFAULT_RADIUS_MIN_M,
+        DEFAULT_RADIUS_MAX_M,
+        args.count,
+    )
+    if args.velocity_method == "vsd":
+        velocities_mps = generate_ejecta_velocities_VSD(
+            rng,
+            radii_m=radii_m,
+            kappa=args.kappa,
+            gamma=args.gamma,
+            theta_deg=(args.theta1, args.theta2),
+            escape_speed_mps=args.escape_speed,
+        )
+    else:
+        velocities_mps = generate_ejecta_velocities(
+            rng,
+            n=args.count,
+            theta_deg=(args.theta1, args.theta2),
+        )
+
     if args.plot:
-        plot_velocity_density(velocities_mps, output_path=args.plot_output)
-    table = build_dust_table(rng, velocities_mps=velocities_mps, n=args.count)
-    write_dust_file(args.output, table)
-    print(args.output)
+        plot_velocity_density(velocities_mps, output_path=plot_output)
+    table = build_dust_table(velocities_mps=velocities_mps, radii_m=radii_m)
+    write_dust_file(dust_output, table)
+    print(dust_output)
 
 
 if __name__ == "__main__":
     main()
+"""
+python ejcone_gen.py \
+  --count 100000 \
+  --velocity-method vsd \
+  --kappa 0.09953 \
+  --gamma 0.4 \
+	--outdir /Users/linfel/didymos/conegen/cone_100000_id02
+"""
