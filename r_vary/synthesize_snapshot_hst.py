@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import miepython as mie
+#import miepython as mie
 import numpy as np
 
 
@@ -23,8 +23,8 @@ E_VEGA = 3.44e-8
 E_FILTER = 2.7554e-8
 PIXEL_ARCSEC = 0.04  # HET pixel size
 LOG_EPS = 1e-20
-DEFAULT_X_BINS_M = np.linspace(-2000e3, 2000e3, 2001)
-DEFAULT_Y_BINS_M = np.linspace(-2000e3, 2000e3, 2001)
+DEFAULT_X_BINS_M = np.linspace(-1000e3, 1000e3, 2001)
+DEFAULT_Y_BINS_M = np.linspace(-1000e3, 1000e3, 2001)
 
 
 def parse_args():
@@ -62,7 +62,7 @@ def parse_args():
     parser.add_argument(
         "--num-bins",
         type=int,
-        default=10,
+        default=16,
         help="Number of linear size bins.",
     )
     parser.add_argument(

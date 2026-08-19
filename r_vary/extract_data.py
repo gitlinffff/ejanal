@@ -117,6 +117,8 @@ def extract_snapshot(day, data_rootdir, output_dir):
 
 
 if __name__ == "__main__":
-	data_rootdir = "/Users/linfel/didymos/conegen/run_v0.14"
-	output_dir = data_rootdir
-	extract_snapshot("11.86", data_rootdir, output_dir)
+	ids = ['02', '06', '16']
+	for idx in ids:
+		data_rootdir = f"/Users/linfel/didymos/conegen/rebound_runs/run_100000_id{idx}_doublecone"
+		output_dir = data_rootdir
+		extract_snapshot("11.86", data_rootdir, output_dir)
