@@ -267,24 +267,25 @@ def save_summary(output_dir, bin_edges, counts, k_factors, raw_maps, weighted_ma
 
 
 def plot_map(image, xedges_km, yedges_km, output_path, title, vmin_log):
-    fig, ax = plt.subplots(figsize=(8, 8))
-    plot_data = np.log10(image + LOG_EPS)
-    mesh = ax.pcolormesh(
-        xedges_km,
-        yedges_km,
-        plot_data,
-        cmap="cividis",
-        shading="auto",
-        vmin=vmin_log,
-        vmax=np.nanmax(plot_data),
-    )
-    cbar = fig.colorbar(mesh, orientation="horizontal", pad=0.1, shrink=0.6, aspect=30)
-    cbar.set_label(r"$\log_{10}$(Brightness) [$W\,m^{-2}\,\mu m^{-1}\,sr^{-1}$]")
-    ax.set(xlabel="Projected X [km]", ylabel="Projected Y [km]", title=title, aspect="equal")
-    ax.grid(True, ls="--", lw=0.1, color="red", alpha=0.7)
-    fig.tight_layout()
-    fig.savefig(output_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
+	fig, ax = plt.subplots(figsize=(8, 8))
+	plot_data = np.log10(image + LOG_EPS)
+	mesh = ax.pcolormesh(
+		xedges_km,
+		yedges_km,
+		plot_data,
+		cmap="cividis",
+		shading="auto",
+		vmin=vmin_log,
+		vmax=np.nanmax(plot_data),
+#		vmax=-1,
+	)
+	cbar = fig.colorbar(mesh, orientation="horizontal", pad=0.1, shrink=0.6, aspect=30)
+	cbar.set_label(r"$\log_{10}$(Brightness) [$W\,m^{-2}\,\mu m^{-1}\,sr^{-1}$]")
+	ax.set(xlabel="Projected X [km]", ylabel="Projected Y [km]", title=title, aspect="equal")
+	ax.grid(True, ls="--", lw=0.1, color="red", alpha=0.7)
+	fig.tight_layout()
+	fig.savefig(output_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
+	plt.close(fig)
 
 
 def plot_bin_panels(weighted_maps, xedges_km, yedges_km, bin_edges, counts, k_factors, output_path, vmin_log):
@@ -398,16 +399,16 @@ def main():
         f"Synthetic HST View ({day_code})",
         args.vmin_log,
     )
-    plot_bin_panels(
-        weighted_maps,
-        xedges_km,
-        yedges_km,
-        bin_edges,
-        counts,
-        k_factors,
-        output_dir / "synthetic_snapshot_bins.png",
-        args.vmin_log,
-    )
+#    plot_bin_panels(
+#        weighted_maps,
+#        xedges_km,
+#        yedges_km,
+#        bin_edges,
+#        counts,
+#        k_factors,
+#        output_dir / "synthetic_snapshot_bins.png",
+#        args.vmin_log,
+#    )
 
     print(f"Snapshot: {snapshot_path}")
     print(f"Day code: {day_code}")
