@@ -25,6 +25,7 @@ DEFAULT_SEED = 0
 DEFAULT_OUTDIR = Path("/Users/linfel/didymos/conegen/test_conegen1")
 DUST_OUTPUT = DEFAULT_OUTDIR / "dust_uniform_radius.txt"
 DEFAULT_PLOT_OUTPUT = DEFAULT_OUTDIR / "velocity_distribution.png"
+METADATA_OUTPUT = DEFAULT_OUTDIR / "metadata.txt"
 
 
 def sample_cone_directions(rng, n, theta_deg=DEFAULT_THETA_DEG):
@@ -144,6 +145,75 @@ def write_dust_file(output_path, table):
     np.savetxt(output_path, table, fmt="%.18e", delimiter=" ")
 
 
+def write_metadata_file(output_path, *, count, theta_deg, escape_speed_mps,
+                        radius_range_m, kappa, gamma):
+    """Write the parameters needed to reproduce a dust realization."""
+    position = ", ".join(map(str, DEFAULT_POSITION_M))
+    values = {
+        "dust_count": count,
+        "theta_deg": f"[{theta_deg[0]}, {theta_deg[1]}]",
+        "escape_speed_mps": escape_speed_mps,
+        "radius_range_m": f"[{radius_range_m[0]}, {radius_range_m[1]}]",
+        "dust_density_g_cm3": DEFAULT_DENSITY_GCC,
+        "dust_position_m": f"[{position}]",
+        "kappa": kappa,
+        "gamma": gamma,
+    }
+    output_path.write_text(
+        "".join(f"{key}: {value}\n" for key, value in values.items()),
+        encoding="utf-8",
+    )
+
+
+def generate_dust_data(
+    outdir,
+    *,
+    count=DEFAULT_PARTICLE_COUNT,
+    seed=DEFAULT_SEED,
+    velocity_method="vsd",
+    kappa=None,
+    gamma=None,
+    theta_deg=DEFAULT_THETA_DEG,
+    escape_speed_mps=DEFAULT_ESCAPE_SPEED_MPS,
+    radius_range_m=(DEFAULT_RADIUS_MIN_M, DEFAULT_RADIUS_MAX_M),
+    plot=True,
+):
+    """Generate dust data, metadata, and optionally a velocity plot."""
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    radii_m = rng.uniform(*radius_range_m, count)
+
+    if velocity_method == "vsd":
+        if kappa is None or gamma is None:
+            raise ValueError("kappa and gamma are required for the VSD method")
+        velocities_mps = generate_ejecta_velocities_VSD(
+            rng, radii_m, kappa, gamma, theta_deg, escape_speed_mps
+        )
+    elif velocity_method == "gaussian":
+        velocities_mps = generate_ejecta_velocities(rng, count, theta_deg)
+    else:
+        raise ValueError(f"Unknown velocity method: {velocity_method}")
+
+    dust_output = outdir / DUST_OUTPUT.name
+    write_dust_file(
+        dust_output,
+        build_dust_table(velocities_mps=velocities_mps, radii_m=radii_m),
+    )
+    write_metadata_file(
+        outdir / METADATA_OUTPUT.name,
+        count=count,
+        theta_deg=theta_deg,
+        escape_speed_mps=escape_speed_mps,
+        radius_range_m=radius_range_m,
+        kappa=kappa,
+        gamma=gamma,
+    )
+    if plot:
+        plot_velocity_density(velocities_mps, outdir / DEFAULT_PLOT_OUTPUT.name)
+    return dust_output
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
@@ -225,36 +295,17 @@ def parse_args():
 
 def main():
     args = parse_args()
-    args.outdir.mkdir(parents=True, exist_ok=True)
-    dust_output = args.outdir / DUST_OUTPUT.name
-    plot_output = args.outdir / DEFAULT_PLOT_OUTPUT.name
-
-    rng = np.random.default_rng(args.seed)
-    radii_m = rng.uniform(
-        DEFAULT_RADIUS_MIN_M,
-        DEFAULT_RADIUS_MAX_M,
-        args.count,
+    dust_output = generate_dust_data(
+        args.outdir,
+        count=args.count,
+        seed=args.seed,
+        velocity_method=args.velocity_method,
+        kappa=args.kappa,
+        gamma=args.gamma,
+        theta_deg=(args.theta1, args.theta2),
+        escape_speed_mps=args.escape_speed,
+        plot=args.plot,
     )
-    if args.velocity_method == "vsd":
-        velocities_mps = generate_ejecta_velocities_VSD(
-            rng,
-            radii_m=radii_m,
-            kappa=args.kappa,
-            gamma=args.gamma,
-            theta_deg=(args.theta1, args.theta2),
-            escape_speed_mps=args.escape_speed,
-        )
-    else:
-        velocities_mps = generate_ejecta_velocities(
-            rng,
-            n=args.count,
-            theta_deg=(args.theta1, args.theta2),
-        )
-
-    if args.plot:
-        plot_velocity_density(velocities_mps, output_path=plot_output)
-    table = build_dust_table(velocities_mps=velocities_mps, radii_m=radii_m)
-    write_dust_file(dust_output, table)
     print(dust_output)
 
 
