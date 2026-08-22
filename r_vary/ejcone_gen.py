@@ -4,13 +4,11 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 
-DEFAULT_PARTICLE_COUNT = 100000
+import radius_config as radius_cfg
+
+
 DEFAULT_THETA_DEG = (60.0, 70.0)
-DEFAULT_MU_MPS = 0.14       # mean speed
-DEFAULT_SIGMA_MPS = 0.0133  # sigma
 DEFAULT_ESCAPE_SPEED_MPS = 0.14
-DEFAULT_RADIUS_MIN_M = 3.55648031e-04
-DEFAULT_RADIUS_MAX_M = 1.0e-1
 DEFAULT_DENSITY_GCC = 3.0
 DEFAULT_POSITION_M = np.array([0.0, -100.0, 0.0], dtype=float)
 DEFAULT_SRP_DIR = np.array(
@@ -48,20 +46,7 @@ def sample_cone_directions(rng, n, theta_deg=DEFAULT_THETA_DEG):
     )
 
 
-def generate_ejecta_velocities(
-    rng,
-    n=DEFAULT_PARTICLE_COUNT,
-    theta_deg=DEFAULT_THETA_DEG,
-    mu=DEFAULT_MU_MPS,
-    sigma=DEFAULT_SIGMA_MPS,
-):
-    """Generate Gaussian speeds with cone-aligned directions in m/s."""
-    directions = sample_cone_directions(rng, n, theta_deg)
-    v_mag = rng.normal(mu, sigma, n)
-    return v_mag[:, None] * directions
-
-
-def generate_ejecta_velocities_VSD(
+def generate_ejecta_velocities_vsd(
     rng,
     radii_m,
     kappa,
@@ -146,14 +131,15 @@ def write_dust_file(output_path, table):
 
 
 def write_metadata_file(output_path, *, count, theta_deg, escape_speed_mps,
-                        radius_range_m, kappa, gamma):
+                        radius_set_edges_m, particles_per_radius_set, kappa, gamma):
     """Write the parameters needed to reproduce a dust realization."""
     position = ", ".join(map(str, DEFAULT_POSITION_M))
     values = {
         "dust_count": count,
         "theta_deg": f"[{theta_deg[0]}, {theta_deg[1]}]",
         "escape_speed_mps": escape_speed_mps,
-        "radius_range_m": f"[{radius_range_m[0]}, {radius_range_m[1]}]",
+        "radius_set_edges_m": np.array2string(radius_set_edges_m, separator=", "),
+        "particles_per_radius_set": particles_per_radius_set,
         "dust_density_g_cm3": DEFAULT_DENSITY_GCC,
         "dust_position_m": f"[{position}]",
         "kappa": kappa,
@@ -168,32 +154,34 @@ def write_metadata_file(output_path, *, count, theta_deg, escape_speed_mps,
 def generate_dust_data(
     outdir,
     *,
-    count=DEFAULT_PARTICLE_COUNT,
+    particles_per_radius_set=radius_cfg.PARTICLES_PER_RADIUS_SET,
+    num_radius_sets=radius_cfg.NUM_RADIUS_SETS,
     seed=DEFAULT_SEED,
-    velocity_method="vsd",
     kappa=None,
     gamma=None,
     theta_deg=DEFAULT_THETA_DEG,
     escape_speed_mps=DEFAULT_ESCAPE_SPEED_MPS,
-    radius_range_m=(DEFAULT_RADIUS_MIN_M, DEFAULT_RADIUS_MAX_M),
+    radius_min_m=radius_cfg.RADIUS_MIN_M,
+    radius_max_m=radius_cfg.RADIUS_MAX_M,
     plot=True,
 ):
     """Generate dust data, metadata, and optionally a velocity plot."""
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
-    radii_m = rng.uniform(*radius_range_m, count)
-
-    if velocity_method == "vsd":
-        if kappa is None or gamma is None:
-            raise ValueError("kappa and gamma are required for the VSD method")
-        velocities_mps = generate_ejecta_velocities_VSD(
-            rng, radii_m, kappa, gamma, theta_deg, escape_speed_mps
-        )
-    elif velocity_method == "gaussian":
-        velocities_mps = generate_ejecta_velocities(rng, count, theta_deg)
-    else:
-        raise ValueError(f"Unknown velocity method: {velocity_method}")
+    if kappa is None or gamma is None:
+        raise ValueError("kappa and gamma are required")
+    radius_set_edges_m = radius_cfg.radius_set_edges_m(
+        radius_min_m, radius_max_m, num_radius_sets
+    )
+    radii_m = np.concatenate([
+        rng.uniform(lower, upper, particles_per_radius_set)
+        for lower, upper in zip(radius_set_edges_m[:-1], radius_set_edges_m[1:])
+    ])
+    velocities_mps = generate_ejecta_velocities_vsd(
+        rng, radii_m, kappa, gamma, theta_deg, escape_speed_mps
+    )
+    count = radii_m.size
 
     dust_output = outdir / DUST_OUTPUT.name
     write_dust_file(
@@ -205,7 +193,8 @@ def generate_dust_data(
         count=count,
         theta_deg=theta_deg,
         escape_speed_mps=escape_speed_mps,
-        radius_range_m=radius_range_m,
+        radius_set_edges_m=radius_set_edges_m,
+        particles_per_radius_set=particles_per_radius_set,
         kappa=kappa,
         gamma=gamma,
     )
@@ -217,8 +206,7 @@ def generate_dust_data(
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
-            "Generate a dust file with cone velocities and uniformly distributed "
-            "particle radii."
+            "Generate VSD cone ejecta with uniform radii inside logarithmic radius sets."
         )
     )
     parser.add_argument(
@@ -228,22 +216,22 @@ def parse_args():
         help=f"Directory for generated files. Default: {DEFAULT_OUTDIR}",
     )
     parser.add_argument(
-        "--count",
+        "--particles-per-radius-set",
         type=int,
-        default=DEFAULT_PARTICLE_COUNT,
-        help=f"Number of particles to generate. Default: {DEFAULT_PARTICLE_COUNT}",
+        default=radius_cfg.PARTICLES_PER_RADIUS_SET,
+        help="Number of particles sampled in each radius set.",
+    )
+    parser.add_argument(
+        "--num-radius-sets",
+        type=int,
+        default=radius_cfg.NUM_RADIUS_SETS,
+        help="Number of logarithmic radius sets.",
     )
     parser.add_argument(
         "--seed",
         type=int,
         default=DEFAULT_SEED,
         help=f"Seed for reproducible sampling. Default: {DEFAULT_SEED}",
-    )
-    parser.add_argument(
-        "--velocity-method",
-        choices=("gaussian", "vsd"),
-        default="vsd",
-        help="Velocity generation method. Default: vsd",
     )
     parser.add_argument(
         "--kappa",
@@ -280,10 +268,12 @@ def parse_args():
         help="Save a 2D velocity-density plot using the default SRP direction.",
     )
     args = parser.parse_args()
-    if args.count <= 0:
-        parser.error("--count must be positive")
-    if args.velocity_method == "vsd" and (args.kappa is None or args.gamma is None):
-        parser.error("--kappa and --gamma are required with --velocity-method vsd")
+    if args.particles_per_radius_set <= 0:
+        parser.error("--particles-per-radius-set must be positive")
+    if args.num_radius_sets <= 0:
+        parser.error("--num-radius-sets must be positive")
+    if args.kappa is None or args.gamma is None:
+        parser.error("--kappa and --gamma are required")
     if args.kappa is not None and args.kappa < 0.0:
         parser.error("--kappa must be non-negative")
     if args.escape_speed < 0.0:
@@ -297,9 +287,9 @@ def main():
     args = parse_args()
     dust_output = generate_dust_data(
         args.outdir,
-        count=args.count,
+        particles_per_radius_set=args.particles_per_radius_set,
+        num_radius_sets=args.num_radius_sets,
         seed=args.seed,
-        velocity_method=args.velocity_method,
         kappa=args.kappa,
         gamma=args.gamma,
         theta_deg=(args.theta1, args.theta2),
@@ -313,8 +303,7 @@ if __name__ == "__main__":
     main()
 """
 python ejcone_gen.py \
-  --count 100000 \
-  --velocity-method vsd \
+  --particles-per-radius-set 100000 \
   --kappa 0.09953 \
   --gamma 0.4 \
 	--outdir /Users/linfel/didymos/conegen/cone_100000_id02

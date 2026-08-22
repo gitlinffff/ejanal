@@ -8,6 +8,8 @@ import matplotlib.pyplot as plt
 #import miepython as mie
 import numpy as np
 
+import radius_config as radius_cfg
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -48,22 +50,16 @@ def parse_args(argv=None):
         help="Directory for figures and arrays. Defaults to <snapshot_dir>/synthetic_hst.",
     )
     parser.add_argument(
-        "--radius-min",
-        type=float,
-        default=3.55648031e-04,
-        help="Lower size-bin edge in meters.",
-    )
-    parser.add_argument(
-        "--radius-max",
-        type=float,
-        default=5.96362332e-03,
-        help="Upper size-bin edge in meters.",
-    )
-    parser.add_argument(
-        "--num-bins",
+        "--num-radius-sets",
         type=int,
-        default=30,
-        help="Number of linear size bins.",
+        default=radius_cfg.NUM_RADIUS_SETS,
+        help="Number of logarithmic radius sets.",
+    )
+    parser.add_argument(
+        "--bins-per-radius-set",
+        type=int,
+        default=radius_cfg.BINS_PER_RADIUS_SET,
+        help="Number of uniform bins inside each radius set.",
     )
     parser.add_argument(
         "--rho",
@@ -89,7 +85,12 @@ def parse_args(argv=None):
         default=-6.0,
         help="Lower plotting limit in log10 irradiance.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.num_radius_sets <= 0:
+        parser.error("--num-radius-sets must be positive")
+    if args.bins_per_radius_set <= 0:
+        parser.error("--bins-per-radius-set must be positive")
+    return args
 
 
 def infer_day_code(snapshot_path):
@@ -170,18 +171,27 @@ def compute_particle_irradiance(p_t, radii):
     return e_radio * (E_FILTER / E_VEGA) / pixel_fov**2
 
 
-def build_size_bins(radii, radius_min, radius_max, num_bins):
-    bin_edges = np.linspace(radius_min, radius_max, num_bins + 1)
-    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+def build_size_bins(radii_m, radius_bin_edges_m):
+    radius_bin_edges_m = np.asarray(radius_bin_edges_m, dtype=float)
+    num_bins = len(radius_bin_edges_m) - 1
+    bin_centers = 0.5 * (radius_bin_edges_m[:-1] + radius_bin_edges_m[1:])
 
-    bin_index = np.digitize(radii, bin_edges, right=False) - 1
+    bin_index = np.digitize(radii_m, radius_bin_edges_m, right=False) - 1
     max_index = num_bins - 1
-    on_upper_edge = np.isclose(radii, bin_edges[-1], rtol=0.0, atol=bin_edges[-1] * 1e-12)
+    on_upper_edge = np.isclose(
+        radii_m, radius_bin_edges_m[-1], rtol=0.0,
+        atol=radius_bin_edges_m[-1] * 1e-12,
+    )
     bin_index[on_upper_edge] = max_index
 
-    in_range = (radii >= bin_edges[0]) & (radii <= bin_edges[-1]) & (bin_index >= 0) & (bin_index <= max_index)
+    in_range = (
+        (radii_m >= radius_bin_edges_m[0])
+        & (radii_m <= radius_bin_edges_m[-1])
+        & (bin_index >= 0)
+        & (bin_index <= max_index)
+    )
     counts = np.bincount(bin_index[in_range], minlength=num_bins)
-    return bin_edges, bin_centers, bin_index, in_range, counts
+    return radius_bin_edges_m, bin_centers, bin_index, in_range, counts
 
 
 def get_compensation_factors(radius_edges, particle_counts, rho=3000.0, M_kg=3e7, a=2.4):
@@ -352,10 +362,12 @@ def main(argv=None):
     particle_irradiance = compute_particle_irradiance(p_t, radii)
     bin_edges, bin_centers, bin_index, in_range, counts = build_size_bins(
         radii,
-        args.radius_min,
-        args.radius_max,
-        args.num_bins,
+        radius_cfg.radius_bin_edges_m(
+            num_radius_sets=args.num_radius_sets,
+            bins_per_radius_set=args.bins_per_radius_set,
+        ),
     )
+    num_bins = len(counts)
     k_factors, _ = get_compensation_factors(
         bin_edges,
         counts,
@@ -372,7 +384,7 @@ def main(argv=None):
         yedges,
         bin_index,
         in_range,
-        args.num_bins,
+        num_bins,
     )
     weighted_maps = raw_maps * k_factors[:, None, None]
     total_weighted_map = weighted_maps.sum(axis=0)

@@ -2,21 +2,24 @@ from pathlib import Path
 import argparse
 
 import synthesize_snapshot_hst as synth
+import radius_config as radius_cfg
 
 DEFAULT_ROOT = Path(
     "/Users/linfel/didymos/conegen/rebound_runs/run_fabio_cone"
 )
 DEFAULT_DAYS = ("5.70", "11.86")
-DEFAULT_RADIUS_MIN_M = 3.55648031e-4
-DEFAULT_RADIUS_MAX_M = 1e-1
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Synthesize all Fabio cone VSD snapshots.")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--days", nargs="+", default=DEFAULT_DAYS)
-    parser.add_argument("--radius-min", type=float, default=DEFAULT_RADIUS_MIN_M)
-    parser.add_argument("--radius-max", type=float, default=DEFAULT_RADIUS_MAX_M)
+    parser.add_argument(
+        "--num-radius-sets", type=int, default=radius_cfg.NUM_RADIUS_SETS
+    )
+    parser.add_argument(
+        "--bins-per-radius-set", type=int, default=radius_cfg.BINS_PER_RADIUS_SET
+    )
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
 
@@ -36,8 +39,8 @@ def main(argv=None):
                     str(snapshot),
                     "--day-code", f"day_{day}",
                     "--output-dir", str(output_dir),
-                    "--radius-min", str(args.radius_min),
-                    "--radius-max", str(args.radius_max),
+                    "--num-radius-sets", str(args.num_radius_sets),
+                    "--bins-per-radius-set", str(args.bins_per_radius_set),
                 ])
 
 

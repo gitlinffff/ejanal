@@ -3,8 +3,9 @@ import argparse
 import csv
 
 import ejcone_gen as cone
+import radius_config as radius_cfg
 
-DEFAULT_CSV = Path("/Users/linfel/didymos/conegen/vsd_parameters.csv")
+DEFAULT_CSV = Path("/Users/linfel/didymos/conegen/fabio_vsd_parameters.csv")
 DEFAULT_PARENT = Path("/Users/linfel/didymos/conegen/fabio_cone_vsd")
 
 
@@ -12,7 +13,14 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Generate every Fabio cone VSD case.")
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--parent", type=Path, default=DEFAULT_PARENT)
-    parser.add_argument("--count", type=int, default=cone.DEFAULT_PARTICLE_COUNT)
+    parser.add_argument(
+        "--particles-per-radius-set",
+        type=int,
+        default=radius_cfg.PARTICLES_PER_RADIUS_SET,
+    )
+    parser.add_argument(
+        "--num-radius-sets", type=int, default=radius_cfg.NUM_RADIUS_SETS
+    )
     parser.add_argument("--seed", type=int, default=cone.DEFAULT_SEED)
     parser.add_argument("--theta1", type=float, default=cone.DEFAULT_THETA_DEG[0])
     parser.add_argument("--theta2", type=float, default=cone.DEFAULT_THETA_DEG[1])
@@ -24,12 +32,15 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.particles_per_radius_set <= 0 or args.num_radius_sets <= 0:
+        raise ValueError("Particle count and number of radius sets must be positive.")
     with args.csv.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             vsd_id = row["vsdID"].zfill(2)
             output = cone.generate_dust_data(
                 args.parent / f"vsd_{vsd_id}",
-                count=args.count,
+                particles_per_radius_set=args.particles_per_radius_set,
+                num_radius_sets=args.num_radius_sets,
                 seed=args.seed,
                 kappa=float(row["kappa"]),
                 gamma=float(row["gamma"]),
