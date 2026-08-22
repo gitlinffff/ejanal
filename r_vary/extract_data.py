@@ -117,8 +117,8 @@ def extract_snapshot(day, data_rootdir, output_dir):
 
 
 if __name__ == "__main__":
-	ids = ['02', '06', '16']
+	ids = range(1,31)
 	for idx in ids:
-		data_rootdir = f"/Users/linfel/didymos/conegen/rebound_runs/run_100000_id{idx}_doublecone"
+		data_rootdir = f"/home/linfel/rebound_exp/fabio_vsd_cone/run_fabio_cone/run_fabio_vsd{idx:02d}"
 		output_dir = data_rootdir
-		extract_snapshot("11.86", data_rootdir, output_dir)
+		extract_snapshot("5.70", data_rootdir, output_dir)
