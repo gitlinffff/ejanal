@@ -23,11 +23,11 @@ E_VEGA = 3.44e-8
 E_FILTER = 2.7554e-8
 PIXEL_ARCSEC = 0.04  # HET pixel size
 LOG_EPS = 1e-20
-DEFAULT_X_BINS_M = np.linspace(-1000e3, 1000e3, 2001)
-DEFAULT_Y_BINS_M = np.linspace(-1000e3, 1000e3, 2001)
+DEFAULT_X_BINS_M = np.linspace(-432e3, 432e3, 2001)
+DEFAULT_Y_BINS_M = np.linspace(-432e3, 432e3, 2001)
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=(
             "Produce a synthetic HST-plane image from one extracted particle "
@@ -62,7 +62,7 @@ def parse_args():
     parser.add_argument(
         "--num-bins",
         type=int,
-        default=16,
+        default=30,
         help="Number of linear size bins.",
     )
     parser.add_argument(
@@ -89,7 +89,7 @@ def parse_args():
         default=-6.0,
         help="Lower plotting limit in log10 irradiance.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def infer_day_code(snapshot_path):
@@ -325,8 +325,8 @@ def plot_bin_panels(weighted_maps, xedges_km, yedges_km, bin_edges, counts, k_fa
     plt.close(fig)
 
 
-def main():
-    args = parse_args()
+def main(argv=None):
+    args = parse_args(argv)
 
     snapshot_path = args.snapshot.expanduser().resolve()
     if not snapshot_path.exists():
