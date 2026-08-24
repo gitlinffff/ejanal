@@ -5,12 +5,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import radius_config as radius_cfg
-
+from dart_ejecta_direction import neg_DART_incident_Dimorlocal
 
 DEFAULT_THETA_DEG = (60.0, 70.0)
 DEFAULT_ESCAPE_SPEED_MPS = 0.14
 DEFAULT_DENSITY_GCC = 3.0
-DEFAULT_POSITION_M = np.array([0.0, -100.0, 0.0], dtype=float)
+DEFAULT_POSITION_M = np.array([0.0, -75.71, 0.0], dtype=float)
+DEFAULT_CONE_AXIS = neg_DART_incident_Dimorlocal
+
 DEFAULT_SRP_DIR = np.array(
     [7.619890838370746e-01, 6.304187821932250e-01, 1.481377574123046e-01],
     dtype=float,
@@ -26,24 +28,46 @@ DEFAULT_PLOT_OUTPUT = DEFAULT_OUTDIR / "velocity_distribution.png"
 METADATA_OUTPUT = DEFAULT_OUTDIR / "metadata.txt"
 
 
-def sample_cone_directions(rng, n, theta_deg=DEFAULT_THETA_DEG):
-    """Sample unit vectors uniformly in solid angle between two cone angles."""
-    theta1_deg, theta2_deg = theta_deg
-    if not 0.0 <= theta1_deg <= theta2_deg <= 180.0:
-        raise ValueError("Cone angles must satisfy 0 <= theta1 <= theta2 <= 180 degrees.")
+def sample_cone_directions(
+	rng,
+	n,
+	theta_deg=DEFAULT_THETA_DEG,
+	axis=DEFAULT_CONE_AXIS,
+):
+	"""Sample unit vectors uniformly in solid angle around an arbitrary axis."""
+	theta1_deg, theta2_deg = theta_deg
+	if not 0.0 <= theta1_deg <= theta2_deg <= 180.0:
+		raise ValueError(
+			"Cone angles must satisfy 0 <= theta1 <= theta2 <= 180 degrees."
+		)
 
-    theta1, theta2 = np.radians([theta1_deg, theta2_deg])
-    cos_theta = rng.uniform(np.cos(theta2), np.cos(theta1), n)
-    phi = rng.uniform(0.0, 2.0 * np.pi, n)
-    sin_theta = np.sqrt(np.maximum(0.0, 1.0 - cos_theta**2))
+	axis = np.asarray(axis, dtype=float)
+	axis_norm = np.linalg.norm(axis)
+	if axis_norm == 0.0:
+		raise ValueError("Cone axis must be nonzero.")
+	axis = axis / axis_norm
 
-    return np.column_stack(
-        [
-            sin_theta * np.cos(phi),
-            -cos_theta,
-            sin_theta * np.sin(phi),
-        ]
-    )
+	# Choose a reference vector that is not parallel to the cone axis.
+	if abs(axis[2]) < 0.9:
+		reference = np.array([0.0, 0.0, 1.0])
+	else:
+		reference = np.array([1.0, 0.0, 0.0])
+
+	# Construct two unit vectors perpendicular to the cone axis.
+	basis1 = np.cross(reference, axis)
+	basis1 /= np.linalg.norm(basis1)
+	basis2 = np.cross(axis, basis1)
+
+	theta1, theta2 = np.radians([theta1_deg, theta2_deg])
+	cos_theta = rng.uniform(np.cos(theta2), np.cos(theta1), n)
+	sin_theta = np.sqrt(np.maximum(0.0, 1.0 - cos_theta**2))
+	phi = rng.uniform(0.0, 2.0 * np.pi, n)
+
+	return (
+		cos_theta[:, None] * axis
+		+ sin_theta[:, None]
+		* (np.cos(phi)[:, None] * basis1 + np.sin(phi)[:, None] * basis2)
+	)
 
 
 def generate_ejecta_velocities_vsd(
@@ -53,6 +77,7 @@ def generate_ejecta_velocities_vsd(
     gamma,
     theta_deg=DEFAULT_THETA_DEG,
     escape_speed_mps=DEFAULT_ESCAPE_SPEED_MPS,
+    cone_axis=DEFAULT_CONE_AXIS,
 ):
     """Generate cone-aligned velocities using the radius-dependent VSD."""
     radii_m = np.asarray(radii_m, dtype=float)
@@ -62,7 +87,7 @@ def generate_ejecta_velocities_vsd(
         raise ValueError("kappa must be non-negative.")
 
     n = radii_m.size
-    directions = sample_cone_directions(rng, n, theta_deg)
+    directions = sample_cone_directions(rng, n, theta_deg, axis=cone_axis)
     rho = rng.uniform(0.0, 1.0, n)
     v_radius = kappa * radii_m ** (-gamma)
     v_mag = escape_speed_mps + rho * v_radius
@@ -130,13 +155,20 @@ def write_dust_file(output_path, table):
     np.savetxt(output_path, table, fmt="%.18e", delimiter=" ")
 
 
-def write_metadata_file(output_path, *, count, theta_deg, escape_speed_mps,
-                        radius_set_edges_m, particles_per_radius_set, kappa, gamma):
+def write_metadata_file(output_path, *, count, theta_deg, cone_axis,
+                        escape_speed_mps, radius_set_edges_m,
+                        particles_per_radius_set, kappa, gamma):
     """Write the parameters needed to reproduce a dust realization."""
     position = ", ".join(map(str, DEFAULT_POSITION_M))
+    cone_axis = np.asarray(cone_axis, dtype=float)
+    cone_axis_norm = np.linalg.norm(cone_axis)
+    if cone_axis_norm == 0.0:
+        raise ValueError("Cone axis must be nonzero.")
+    cone_axis = cone_axis / cone_axis_norm
     values = {
         "dust_count": count,
         "theta_deg": f"[{theta_deg[0]}, {theta_deg[1]}]",
+        "cone_axis": np.array2string(cone_axis, separator=", "),
         "escape_speed_mps": escape_speed_mps,
         "radius_set_edges_m": np.array2string(radius_set_edges_m, separator=", "),
         "particles_per_radius_set": particles_per_radius_set,
@@ -160,6 +192,7 @@ def generate_dust_data(
     kappa=None,
     gamma=None,
     theta_deg=DEFAULT_THETA_DEG,
+    cone_axis=DEFAULT_CONE_AXIS,
     escape_speed_mps=DEFAULT_ESCAPE_SPEED_MPS,
     radius_min_m=radius_cfg.RADIUS_MIN_M,
     radius_max_m=radius_cfg.RADIUS_MAX_M,
@@ -179,7 +212,7 @@ def generate_dust_data(
         for lower, upper in zip(radius_set_edges_m[:-1], radius_set_edges_m[1:])
     ])
     velocities_mps = generate_ejecta_velocities_vsd(
-        rng, radii_m, kappa, gamma, theta_deg, escape_speed_mps
+        rng, radii_m, kappa, gamma, theta_deg, escape_speed_mps, cone_axis
     )
     count = radii_m.size
 
@@ -192,6 +225,7 @@ def generate_dust_data(
         outdir / METADATA_OUTPUT.name,
         count=count,
         theta_deg=theta_deg,
+        cone_axis=cone_axis,
         escape_speed_mps=escape_speed_mps,
         radius_set_edges_m=radius_set_edges_m,
         particles_per_radius_set=particles_per_radius_set,
