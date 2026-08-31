@@ -643,8 +643,9 @@ def save_tail_intensity_profile(
 	noise_std,
 	day_code,
 	output_dir,
+	log_x=False,
 ):
-	"""Save the perpendicular-mean tail profile and its log10 diagnostic plot."""
+	"""Save the perpendicular-mean tail profile and its log-y diagnostic plot."""
 	import matplotlib.pyplot as plt
 
 	profile = collapse_tail_mask_to_profile(data, tail_mask, metadata)
@@ -655,7 +656,8 @@ def save_tail_intensity_profile(
 	profile["noise_std"] = noise_std
 	profile["nucleus_radius_px"] = nucleus_radius
 	profile_csv = output_dir / "method1_tail_intensity_profile.csv"
-	profile_plot = output_dir / "method1_tail_intensity_profile_loglog.png"
+	xscale_name = "logx" if log_x else "linearx"
+	profile_plot = output_dir / f"method1_tail_intensity_profile_{xscale_name}_logy.png"
 	profile.to_csv(profile_csv, index=False)
 
 	plotted = np.isfinite(profile["log10_mean_intensity"].to_numpy())
@@ -671,7 +673,7 @@ def save_tail_intensity_profile(
 	background_plot = max(background_level, plotting_floor)
 
 	fig, ax = plt.subplots(figsize=(9, 5.5))
-	ax.loglog(
+	ax.plot(
 		profile["length_center_px"],
 		profile["mean_intensity"],
 		color="#2166ac",
@@ -683,6 +685,9 @@ def save_tail_intensity_profile(
 		label="Perpendicular mean intensity",
 		zorder=3,
 	)
+	if log_x:
+		ax.set_xscale("log")
+	ax.set_yscale("log")
 	ax.axhspan(
 		lower_noise,
 		upper_noise,
