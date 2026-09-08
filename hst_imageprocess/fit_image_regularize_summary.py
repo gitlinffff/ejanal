@@ -2,6 +2,7 @@
 
 import time
 import argparse
+import csv
 import os, pickle
 import tempfile
 import h5py
@@ -334,6 +335,25 @@ def prepare_linear_fit_inputs(simu, obsr, roi_mask_1d):
 
 	return fit_input_X, fit_input_Y, fit_input_X[combined_mask, :], fit_input_Y[combined_mask], combined_mask
 
+def calculate_basis_observability(fit_input_X, fit_input_X_filtered, combined_mask, sigma_bg):
+	"""Measure each basis map's flux coverage and noise-weighted ROI strength."""
+	positive_X = np.where(np.isfinite(fit_input_X) & (fit_input_X > 0.0), fit_input_X, 0.0)
+	full_flux = np.sum(positive_X, axis=0)
+	roi_flux = np.sum(positive_X[combined_mask], axis=0)
+	f_j = np.divide(roi_flux, full_flux, out=np.zeros_like(roi_flux), where=full_flux > 0.0)
+	a_j = np.linalg.norm(fit_input_X_filtered / sigma_bg, axis=0)
+	max_a = np.max(a_j, initial=0.0)
+	s_j = a_j / max_a if max_a > 0.0 else np.zeros_like(a_j)
+	classification = np.where(a_j > 0.0, "active", "inactive")
+	return {
+		"full_flux": full_flux,
+		"roi_flux": roi_flux,
+		"a_j": a_j,
+		"s_j": s_j,
+		"f_j": f_j,
+		"classification": classification,
+	}
+
 def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
 	if sigma_bg is None or not np.isfinite(sigma_bg) or sigma_bg <= 0.0:
 		raise ValueError("sigma_bg must be a positive finite background-noise standard deviation.")
@@ -347,6 +367,12 @@ def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
 	N_basis = np.shape(simu)[-1]
 	if fit_input_Y_filtered.size == 0:
 		raise ValueError("No valid finite ROI pixels are available for linear-intensity fitting.")
+	observability = calculate_basis_observability(
+		fit_input_X,
+		fit_input_X_filtered,
+		combined_mask,
+		sigma_bg,
+	)
 
 	# --- min/max values ---
 	sim_min = np.min(fit_input_X_filtered)
@@ -452,8 +478,25 @@ def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
 		"chi2_reg1_per_weight": float(chi2_reg1_per_weight),
 		"chi2_reg2_per_weight": float(chi2_reg2_per_weight),
 		"errors_use_data_jacobian_only": True,
+		"observability_active_count": int(np.count_nonzero(observability["classification"] == "active")),
+		"observability_inactive_count": int(np.count_nonzero(observability["classification"] == "inactive")),
 	}
-	return final_weights, weight_errors, I_fit, fit_info
+	return final_weights, weight_errors, I_fit, fit_info, observability
+
+def save_weight_table(file_path, radius, weights, errors, Np, observability):
+	"""Save fit results and per-basis observability while preserving legacy columns."""
+	header = [
+		"radius", "weights", "errors", "Np", "full_flux", "roi_flux",
+		"a_j", "s_j", "f_j", "classification",
+	]
+	columns = [radius, weights, errors, Np] + [
+		observability[name] for name in header[4:]
+	]
+	with open(file_path, "w", newline="") as f:
+		writer = csv.writer(f)
+		writer.writerow(header)
+		for row in zip(*columns):
+			writer.writerow([f"{value:.8e}" for value in row[:-1]] + [row[-1]])
 
 def fitting_scatterplot(I_fit, obsr, output_dir, roi_flat=None):
 	x_raw = I_fit.flatten()
@@ -617,6 +660,19 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		f"roi_pixel_count: {roi_info['roi_pixel_count']}",
 		f"fit_pixel_count: {fit_info['fit_pixel_count']}",
 		"",
+		"Basis Observability",
+		"-------------------",
+		"full_flux: sum(max(basis_pixel, 0)) over the full image",
+		"roi_flux: sum(max(basis_pixel, 0)) over fitted ROI pixels",
+		"f_j: roi_flux / full_flux",
+		"a_j: L2 norm of basis ROI pixels / sigma_bg",
+		"s_j: a_j / max(a_j)",
+		"classification: active when a_j > 0; inactive only for an empty ROI basis column",
+		"classification_use: diagnostic only; no basis is excluded from this fit",
+		f"active_basis_count: {fit_info['observability_active_count']}",
+		f"inactive_basis_count: {fit_info['observability_inactive_count']}",
+		"diagnostic_table: w_r.csv",
+		"",
 		"Least Squares",
 		"-------------",
 		f"fit_space: {fit_info['fit_space']}",
@@ -659,7 +715,8 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 
 
 def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
-							 start=200, stop=300, step=1, remark="", save_fit_h5=True, sigma_bg=None):
+							 start=200, stop=300, step=1, remark="", save_fit_h5=True, sigma_bg=None,
+							 observation_data=None, simulation_data=None):
 	# configure run-specific paths
 	RUN_NUMBERS = range(start, stop+1, step)
 	OUTPUT_DIR=os.path.join(base_output, f"{day_code}_{start}-{stop}")
@@ -668,11 +725,16 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 
 	print(f"\n{'='*42}\nRunning {day_code}{' '*5}{start}--{stop}{' '*5}step={step}\n{'='*42}")
 
-	# process HST image or artificial h5 image
-	hst_data, x_km, y_km, pixel_km, obs_info = load_observation_image(HST_FILE, day_code, 'intensity', OUTPUT_DIR)
+	# Load inputs here for standalone runs, or reuse driver-prepared arrays.
+	if observation_data is None:
+		observation_data = load_observation_image(HST_FILE, day_code, 'intensity', OUTPUT_DIR)
+	hst_data, x_km, y_km, pixel_km, obs_info = observation_data
 
-	# calculate intensity from simulation results
-	sim_stack, radius, Np = process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km)
+	if simulation_data is None:
+		simulation_data = process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km)
+	sim_stack, radius, Np = simulation_data
+	if sim_stack.shape[-1] != len(RUN_NUMBERS) or len(radius) != len(RUN_NUMBERS):
+		raise ValueError("Prepared simulation data does not match the requested run-number range")
 	
 	# load the ROI (Region of Interest) and flatten to 1D
 	roi = np.load(ROI_FILE)
@@ -685,16 +747,14 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 	roi_flat = roi_flat.astype(bool, copy=False)
 	
 	# fit the weights
-	weights, errors, I_fit, fit_info = fit_weight(sim_stack, hst_data, roi_flat, radius, sigma_bg)
+	weights, errors, I_fit, fit_info, observability = fit_weight(
+		sim_stack, hst_data, roi_flat, radius, sigma_bg
+	)
 	
 	# save the data
 	wr_file = os.path.join(OUTPUT_DIR, 'w_r.csv')
 	ifit_file = os.path.join(OUTPUT_DIR, 'I_fit.h5')
-	np.savetxt(wr_file,
-	          np.array([radius, weights, errors, Np]).T,
-						fmt='%.8e', delimiter=',',
-						header='radius,weights,errors,Np',
-						comments='')
+	save_weight_table(wr_file, radius, weights, errors, Np, observability)
 	if save_fit_h5:
 		save_array_to_h5(ifit_file, 'intensity', I_fit)
 		loaded_I_fit = load_array_from_h5(ifit_file, 'intensity')
@@ -743,6 +803,16 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 		total_mass,
 	)
 	print(f"Summary written to {summary_file}", flush=True)
+	return {
+		"output_dir": OUTPUT_DIR,
+		"radius": radius,
+		"weights": weights,
+		"errors": errors,
+		"Np": Np,
+		"pixel_km": pixel_km,
+		"total_mass": total_mass,
+		"summary_file": summary_file,
+	}
 
 def get_HST_image():
 	#day_list = ["day_0.34", "day_0.74", "day_1.14", "day_1.74", "day_2.15", "day_3.72", "day_4.72"]
@@ -757,21 +827,29 @@ def get_HST_image():
 		# process HST image
 		load_observation_image(hst_file, day_code, 'intensity', output_dir)
 
-def constrain_mass(wdir):
+def write_mass_summary(wdir, original_mass, powerlaw_mass=None):
+	"""Write deterministic labeled mass results for one image fit."""
+	lines = [f"original_fit_mass_kg: {original_mass:.8e}"]
+	if powerlaw_mass is not None:
+		lines.append(f"smooth_powerlaw_mass_kg: {powerlaw_mass:.8e}")
+	with open(os.path.join(wdir, "tot_mass.txt"), "w") as f:
+		f.write("\n".join(lines) + "\n")
+
+
+def constrain_mass(wdir, weight_filename="w_r.csv", write=True):
+	"""Calculate ejecta mass from named radius, weights, and Np CSV columns."""
 	# density of dust particle
 	rho = 3000  # kg/m3
 
-	# read fitted weights
-	wt_data = np.genfromtxt(os.path.join(wdir, "w_r.csv"), delimiter=',', skip_header=1)
-
-	# calculate total mass
-	rp = wt_data[:, 0]
-	wt = wt_data[:, 1]
-	Np = wt_data[:, 3]
+	with open(os.path.join(wdir, weight_filename), newline="", encoding="utf-8") as handle:
+		rows = list(csv.DictReader(handle))
+	rp = np.array([float(row["radius"]) for row in rows])
+	wt = np.array([float(row["weights"]) for row in rows])
+	Np = np.array([float(row["Np"]) for row in rows])
 	tot_mass = np.sum(Np * wt * rho * 4/3 * np.pi * rp**3)
 
-	with open(os.path.join(wdir, "tot_mass.txt"), "a") as f:
-		f.write(f"Total mass:{tot_mass:.4e} kg\n")
+	if write:
+		write_mass_summary(wdir, tot_mass)
 	return tot_mass
 
 def parse_args():

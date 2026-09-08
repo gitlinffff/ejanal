@@ -5,9 +5,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+import compare_hst_fit_tail_profiles as profile_compare
 import fit_image_regularize_summary as fit
 import make_wr_montage as montage
-import plot_wr_fit_slope as plot
+import plot_wr_fit_slope as powerlaw
 
 
 ROOT = Path("/Users/linfel/um_research/didymos")
@@ -15,6 +16,7 @@ DAY_CODE = "day_64.44"
 START = 370
 STOPS = [500]
 STEPS = [2, 1]
+REG_MODE = "second_difference_log_weight"
 LAMBDA_SECOND_VALUES = [0.0, 1e-5, 5e-5, 1e-4, 5e-4]
 SAVE_FIT_H5 = True
 TILE_WIDTH = 1200
@@ -92,17 +94,38 @@ def make_lambda2_comparison(stop):
 
 
 def main():
-	fit.REGULARIZATION_MODE = "second_difference_log_weight"
-	plot.TRUE_REFERENCE = None
+	fit.REGULARIZATION_MODE = REG_MODE
+	powerlaw.TRUE_REFERENCE = None
 	SWEEP_DIR.mkdir(parents=True, exist_ok=True)
+	sigma_bg = get_sigma_bg(str(BG_NOISE_FILE))
+	observation_data = fit.load_observation_image(
+		str(HST_FILE), DAY_CODE, "intensity", str(SWEEP_DIR)
+	)
+	_, x_km, y_km, _, _ = observation_data
+	profile_context = profile_compare.prepare_profile_context(
+		DAY_CODE,
+		root=ROOT,
+		hst_file=HST_FILE,
+		roi_file=ROI_FILE,
+		bg_noise_file=BG_NOISE_FILE,
+		hst_data=observation_data[0],
+	)
+	summary_rows = {value: [] for value in LAMBDA_SECOND_VALUES}
 
-	for lambda_second in LAMBDA_SECOND_VALUES:
-		fit.REG_LAMBDA_SECOND = lambda_second
-		parent = output_dir(lambda_second)
+	# Each distinct basis selection is projected once, then reused by every lambda and
+	# by the immediate smooth-power-law reconstruction.
+	for step in STEPS:
+		for stop in STOPS:
+			run_numbers = range(START, stop + 1, step)
+			simulation_data = fit.process_simu_intensity(
+				str(SIMULATION_DIR), run_numbers, x_km, y_km
+			)
+			sim_stack, radius, _ = simulation_data
 
-		for step in STEPS:
-			for stop in STOPS:
-				fit.simple_run(
+			for lambda_second in LAMBDA_SECOND_VALUES:
+				fit.REG_LAMBDA_SECOND = lambda_second
+				parent = output_dir(lambda_second)
+				run = fit.simple_run(
 					day_code=DAY_CODE,
 					HST_FILE=str(HST_FILE),
 					SIMU_DATA_DIR=str(SIMULATION_DIR),
@@ -113,10 +136,31 @@ def main():
 					step=step,
 					remark=f"step{step}",
 					save_fit_h5=SAVE_FIT_H5,
-					sigma_bg=get_sigma_bg(str(BG_NOISE_FILE)),
+					sigma_bg=sigma_bg,
+					observation_data=observation_data,
+					simulation_data=simulation_data,
 				)
+				row = powerlaw.fit_and_synthesize_powerlaw(
+					run["output_dir"], sim_stack, radius, run["pixel_km"]
+				)
+				if row is not None:
+					try:
+						outputs = profile_compare.compare_tail_profiles(
+							profile_context,
+							Path(run["output_dir"]) / "I_fit.h5",
+							Path(run["output_dir"]) / powerlaw.POWERLAW_IMAGE_FILENAME,
+						)
+						row.update(outputs)
+					except Exception as exc:
+						print(f"Warning: tail-profile comparison skipped for {run['output_dir']}: {exc}")
+						profile_compare.update_profile_summary(
+							run["output_dir"], {"status": "failed", "message": str(exc)}
+						)
+					summary_rows[lambda_second].append(row)
 
-		plot.process_base_dir(str(parent))
+	for lambda_second in LAMBDA_SECOND_VALUES:
+		parent = output_dir(lambda_second)
+		powerlaw.save_summary_rows(str(parent), summary_rows[lambda_second])
 		montage.process_parent(parent, TILE_WIDTH, TILE_HEIGHT)
 
 	for stop in STOPS:
