@@ -13,7 +13,7 @@ import plot_wr_fit_slope as powerlaw
 
 ROOT = Path("/Users/linfel/um_research/didymos")
 DAY_CODE = "day_64.44"
-START = 370
+START = 340
 STOPS = [500]
 STEPS = [2, 1]
 REG_MODE = "second_difference_log_weight"
