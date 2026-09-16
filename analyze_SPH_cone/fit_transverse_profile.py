@@ -100,36 +100,51 @@ def relative_weights(logit_ratios: np.ndarray) -> np.ndarray:
 
 def fit_profile(
 	basis_profiles: np.ndarray, size_weights: np.ndarray, observed: np.ndarray,
-	errors: np.ndarray, fit_mask: np.ndarray, max_shift_px: float,
+	errors: np.ndarray, across: np.ndarray, fit_mask: np.ndarray, max_shift_px: float,
 	lambda_size: float, lambda_velocity: float, monotonic_weights: bool = False,
+	baseline_order: str = "linear",
 ) -> dict:
-	"""Fit every valid profile pixel, with smoothness over size and v_perp."""
+	"""Fit dust weights and a residual local baseline to every valid profile pixel."""
 	size_count, bin_count, _ = basis_profiles.shape
-	initial = np.ones(size_count * (bin_count - 1))
+	weight_count = size_count * (bin_count - 1)
+	baseline_count = {"none": 0, "constant": 1, "linear": 2}[baseline_order]
+	initial = np.ones(weight_count)
 	lower = np.zeros_like(initial)
 	upper = np.full_like(initial, np.inf)
 	if monotonic_weights:
 		initial_ratio = 0.75
 		initial[:] = np.log(initial_ratio / (1.0 - initial_ratio))
 		lower[:], upper[:] = -15.0, 15.0
+	if baseline_count:
+		initial = np.r_[initial, np.zeros(baseline_count)]
+		lower = np.r_[lower, np.full(baseline_count, -np.inf)]
+		upper = np.r_[upper, np.full(baseline_count, np.inf)]
 	if max_shift_px > 0.0:
 		initial, lower, upper = np.r_[initial, 0.0], np.r_[lower, -max_shift_px], np.r_[upper, max_shift_px]
+	baseline_scale = float(np.nanmedian(errors[fit_mask]))
+	across_scale = float(max(np.max(np.abs(across[fit_mask])), 1.0))
 
-	def evaluate(parameters: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-		weight_parameters = parameters[:-1] if max_shift_px > 0.0 else parameters
+	def evaluate(parameters: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+		weight_parameters = parameters[:weight_count]
 		if monotonic_weights:
 			q = relative_weights(weight_parameters.reshape(size_count, bin_count - 1))
 		else:
 			q = np.column_stack((np.ones(size_count),
 				weight_parameters.reshape(size_count, bin_count - 1)))
-		profile = common.synthesize_profile(basis_profiles, size_weights, q)
+		synthetic = common.synthesize_profile(basis_profiles, size_weights, q)
 		if max_shift_px > 0.0:
-			profile = shift_profile(profile, parameters[-1], order=1, mode="constant", cval=0.0, prefilter=False)
-		return q, profile
+			synthetic = shift_profile(synthetic, parameters[-1], order=1, mode="constant", cval=0.0, prefilter=False)
+		baseline_parameters = parameters[weight_count:weight_count + baseline_count]
+		baseline = np.zeros_like(observed)
+		if baseline_count >= 1:
+			baseline += baseline_parameters[0] * baseline_scale
+		if baseline_count == 2:
+			baseline += baseline_parameters[1] * baseline_scale * across / across_scale
+		return q, synthetic, baseline, synthetic + baseline
 
 	def residual(parameters: np.ndarray) -> np.ndarray:
-		q, profile = evaluate(parameters)
-		parts = [(profile[fit_mask] - observed[fit_mask]) / errors[fit_mask]]
+		q, _, _, model = evaluate(parameters)
+		parts = [(model[fit_mask] - observed[fit_mask]) / errors[fit_mask]]
 		if lambda_size > 0.0 and size_count > 2:
 			parts.append(np.sqrt(lambda_size) * np.diff(q[:, 1:], n=2, axis=0).ravel())
 		if lambda_velocity > 0.0 and bin_count > 2:
@@ -137,17 +152,22 @@ def fit_profile(
 		return np.concatenate(parts)
 
 	result = least_squares(residual, initial, bounds=(lower, upper), max_nfev=2_000, verbose=1)
-	q, profile = evaluate(result.x)
-	data_residual = (profile[fit_mask] - observed[fit_mask]) / errors[fit_mask]
+	q, synthetic, baseline, model = evaluate(result.x)
+	data_residual = (model[fit_mask] - observed[fit_mask]) / errors[fit_mask]
 	n_data = int(fit_mask.sum())
-	n_parameters = size_count * (bin_count - 1) + int(max_shift_px > 0.0)
+	n_parameters = weight_count + baseline_count + int(max_shift_px > 0.0)
 	chi2 = float(data_residual @ data_residual)
+	baseline_parameters = result.x[weight_count:weight_count + baseline_count]
+	b0 = float(baseline_parameters[0] * baseline_scale) if baseline_count else 0.0
+	b1 = float(baseline_parameters[1] * baseline_scale / across_scale) if baseline_count == 2 else 0.0
 	return {
-		"q": q, "profile": profile,
+		"q": q, "profile": model, "synthetic_profile": synthetic,
+		"baseline_profile": baseline, "baseline_order": baseline_order,
+		"baseline_b0": b0, "baseline_b1_per_px": b1,
 		"shift_px": float(result.x[-1]) if max_shift_px > 0.0 else 0.0,
 		"chi2": chi2, "reduced_chi2": chi2 / max(n_data - n_parameters, 1),
 		"weighted_rmse": float(np.sqrt(np.mean(data_residual**2))),
-		"rmse": float(np.sqrt(np.mean((profile[fit_mask] - observed[fit_mask]) ** 2))),
+		"rmse": float(np.sqrt(np.mean((model[fit_mask] - observed[fit_mask]) ** 2))),
 		"aic": chi2 + 2.0 * n_parameters,
 		"bic": chi2 + np.log(n_data) * n_parameters,
 		"n_data": n_data, "nominal_parameter_count": n_parameters,
@@ -176,7 +196,8 @@ def write_weight_table(
 
 def plot_profile_comparison(
 	path: Path, across: np.ndarray, observed: np.ndarray, errors: np.ndarray,
-	bootstrap_profiles: np.ndarray, synthetic: np.ndarray, fit_mask: np.ndarray,
+	bootstrap_profiles: np.ndarray, synthetic: np.ndarray, baseline: np.ndarray,
+	model: np.ndarray, fit_mask: np.ndarray,
 ) -> None:
 	fig, ax = common.plt.subplots(figsize=(9, 5.5), constrained_layout=True)
 	if len(bootstrap_profiles):
@@ -185,7 +206,9 @@ def plot_profile_comparison(
 	else:
 		ax.fill_between(across, observed - errors, observed + errors, color="#3568A8", alpha=0.18)
 	ax.plot(across, observed, color="#2457A7", lw=1.8, label="HST profile")
-	ax.plot(across, synthetic, color="#D55E00", lw=1.8, label="Direct-profile fit")
+	ax.plot(across, model, color="#D55E00", lw=1.8, label="Dust + fitted baseline")
+	ax.plot(across, synthetic, color="#2A9D8F", lw=1.5, ls="--", label="Synthetic dust only")
+	ax.plot(across, baseline, color="#555555", lw=1.2, ls=":", label="Fitted residual baseline")
 	ax.axvspan(across[fit_mask][0], across[fit_mask][-1], color="black", alpha=0.035, label="Fitted pixels")
 	ax.set(xlabel="Transverse distance from tail axis [pixels]",
 		ylabel=r"Background-subtracted brightness [$W\,m^{-2}\,\mu m^{-1}\,sr^{-1}$]")
@@ -256,6 +279,8 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--lambda-velocity", type=float, default=10.0)
 	parser.add_argument("--monotonic-weights", action="store_true",
 		help="Require weights to decrease with v_perp; default fits independent nonnegative weights")
+	parser.add_argument("--baseline-order", choices=("none", "constant", "linear"), default="linear",
+		help="Residual background fitted jointly with dust weights; linear fits b0 + b1*across")
 	parser.add_argument("--max-shift-px", type=float, default=0.0,
 		help="Optional transverse registration adjustment; default keeps identical HST/model sampling")
 	parser.add_argument("--convolve-psf", action="store_true")
@@ -344,24 +369,35 @@ def main() -> None:
 		if not np.allclose(projected_radius, radius, rtol=1e-7, atol=0.0):
 			raise ValueError("Simulation radii do not match w_r.csv radii")
 
-		result = fit_profile(basis_profiles, effective_weights, hst_profile, errors, fit_mask,
-			args.max_shift_px, args.lambda_size, args.lambda_velocity, args.monotonic_weights)
+		result = fit_profile(basis_profiles, effective_weights, hst_profile, errors, across, fit_mask,
+			args.max_shift_px, args.lambda_size, args.lambda_velocity, args.monotonic_weights,
+			args.baseline_order)
 		results[bin_count] = (result, velocity_bins, snapshot_counts)
 		bootstrap_low, bootstrap_high = (np.nanpercentile(bootstrap_profiles, (16.0, 84.0), axis=0)
 			if len(bootstrap_profiles) else (hst_profile - errors, hst_profile + errors))
 		within = ((result["profile"] >= bootstrap_low) & (result["profile"] <= bootstrap_high) & fit_mask)
 		metrics = {key: result[key] for key in ("chi2", "reduced_chi2", "weighted_rmse", "rmse",
-			"aic", "bic", "n_data", "nominal_parameter_count", "shift_px", "success", "nfev")}
+			"aic", "bic", "n_data", "nominal_parameter_count", "shift_px", "baseline_b0",
+			"baseline_b1_per_px", "success", "nfev")}
 		metrics["profile_pixels_within_bootstrap_68pct"] = float(within.sum() / fit_mask.sum())
 		metrics["vperp_bin_count"] = bin_count
 		comparison.append(metrics)
 		write_weight_table(case_dir / "w_vperp_r.csv", runs, radius, sampled_weights,
 			effective_weights, velocity_bins, result, snapshot_counts)
 		plot_profile_comparison(case_dir / "transverse_profile_comparison.png", across,
-			hst_profile, errors, bootstrap_profiles, result["profile"], fit_mask)
+			hst_profile, errors, bootstrap_profiles, result["synthetic_profile"],
+			result["baseline_profile"], result["profile"], fit_mask)
+		np.savez_compressed(case_dir / "transverse_profiles.npz", across_px=across,
+			observed_profile=hst_profile, profile_error=errors,
+			baseline_corrected_observed=hst_profile - result["baseline_profile"],
+			synthetic_dust_profile=result["synthetic_profile"],
+			residual_baseline=result["baseline_profile"], combined_model=result["profile"],
+			fit_mask=fit_mask)
 		(case_dir / "fit_summary.json").write_text(json.dumps({
 			"vperp_bin_count": bin_count, "metrics": metrics,
 			"optimizer_message": result["message"],
+			"baseline": {"order": result["baseline_order"], "b0": result["baseline_b0"],
+				"b1_per_px": result["baseline_b1_per_px"]},
 			"vperp_edges_cm_s": velocity_bins["bin_edges"].tolist(),
 			"vperp_medians_cm_s": velocity_bins["bin_medians"].tolist(),
 		}, indent=2) + "\n")
@@ -377,6 +413,9 @@ def main() -> None:
 			dataset = handle.create_dataset("intensity", data=final_image, compression="gzip", compression_opts=4)
 			dataset.attrs["day_code"] = args.day_code
 			dataset.attrs["vperp_bin_count"] = best_count
+			dataset.attrs["residual_baseline_b0"] = best_result["baseline_b0"]
+			dataset.attrs["residual_baseline_b1_per_px"] = best_result["baseline_b1_per_px"]
+			dataset.attrs["residual_baseline_included_in_image"] = False
 		common.image_fit.plot_fitted_image(final_image.copy(), pixel_km, -8,
 			str(output_dir / "I_fit_vperp_best.png"))
 
@@ -398,6 +437,9 @@ def main() -> None:
 		"regularization": {"lambda_size": args.lambda_size, "lambda_velocity": args.lambda_velocity,
 			"monotonic_vperp_weights": args.monotonic_weights,
 			"slowest_bin_relative_weight": 1.0, "other_weight_lower_bound": 0.0},
+		"baseline": {"order": args.baseline_order,
+			"definition": "b0 + b1_per_px * transverse_distance_px",
+			"fitted_jointly_for_each_vperp_model": True},
 		"comparison": comparison, "selected_by_bic": best_count,
 		"selected_by_training_weighted_rmse": best_rmse,
 	}

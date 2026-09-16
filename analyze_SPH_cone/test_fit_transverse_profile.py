@@ -35,12 +35,34 @@ class DirectProfileFitTests(unittest.TestCase):
 		size_weights = np.array([1.0, 0.7, 0.3])
 		true_q = fit.relative_weights(np.array([[0.2, -0.4], [1.0, 0.5], [-0.7, 0.8]]))
 		observed = fit.common.synthesize_profile(basis, size_weights, true_q)
+		across = np.linspace(-25.0, 25.0, 50)
 		result = fit.fit_profile(
-			basis, size_weights, observed, np.full(50, 1e-3), np.ones(50, dtype=bool),
-			max_shift_px=0.0, lambda_size=0.0, lambda_velocity=0.0,
+			basis, size_weights, observed, np.full(50, 1e-3), across,
+			np.ones(50, dtype=bool), max_shift_px=0.0, lambda_size=0.0,
+			lambda_velocity=0.0, baseline_order="none",
 		)
 		self.assertTrue(result["success"])
 		self.assertTrue(np.all(np.diff(result["q"], axis=1) <= 0.0))
+		self.assertTrue(np.allclose(result["profile"], observed, atol=1e-6))
+
+	def test_joint_fit_recovers_linear_residual_baseline(self):
+		rng = np.random.default_rng(8)
+		basis = rng.uniform(0.0, 1.0, (2, 2, 60))
+		size_weights = np.array([1.0, 0.4])
+		true_q = np.array([[1.0, 1.7], [1.0, 0.6]])
+		across = np.linspace(-30.0, 30.0, 60)
+		b0, b1 = -7e-3, 4e-4
+		synthetic = fit.common.synthesize_profile(basis, size_weights, true_q)
+		observed = synthetic + b0 + b1 * across
+		result = fit.fit_profile(
+			basis, size_weights, observed, np.full(60, 1e-3), across,
+			np.ones(60, dtype=bool), max_shift_px=0.0, lambda_size=0.0,
+			lambda_velocity=0.0, baseline_order="linear",
+		)
+		self.assertTrue(result["success"])
+		self.assertAlmostEqual(result["baseline_b0"], b0, places=7)
+		self.assertAlmostEqual(result["baseline_b1_per_px"], b1, places=7)
+		self.assertTrue(np.allclose(result["synthetic_profile"], synthetic, atol=1e-6))
 		self.assertTrue(np.allclose(result["profile"], observed, atol=1e-6))
 
 
