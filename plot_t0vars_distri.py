@@ -45,25 +45,37 @@ def get_T0_vars(filepath):
 	dust  = p_t0[4:]
 	ids = dust[:, 0].astype(np.int64)
 
-	pos_dust  = dust[:, 1:4]; vel_dust  = dust[:, 4:7]
-	pos_dimor = dimor[1:4];   vel_dimor = dimor[4:7]
+	r_dust_dsb  = dust[:, 1:4]; v_dust_dsb  = dust[:, 4:7]
+	r_dimor_dsb = dimor[1:4];   v_dimor_dsb = dimor[4:7]
 
 	# Calculate dust position and velocity relative to Dimorphos
-	rel_pos = pos_dust - pos_dimor
-	rel_vel = vel_dust - vel_dimor
+	r_dust_dimor = r_dust_dsb - r_dimor_dsb
+	v_dust_dimor = v_dust_dsb - v_dimor_dsb
 
 	# Distance and Velocity Magnitudes
-	speed_dsb = np.linalg.norm(vel_dust, axis=1) # relative to DSB
-	dists = np.linalg.norm(rel_pos, axis=1)
-	speed_dimor = np.linalg.norm(rel_vel, axis=1)# relative to Dimorphos
+	speed_dust_dsb = np.linalg.norm(v_dust_dsb, axis=1) # relative to DSB
+	dist_dust_dimor = np.linalg.norm(r_dust_dimor, axis=1)
+	speed_dust_dimor = np.linalg.norm(v_dust_dimor, axis=1)# relative to Dimorphos
 
 	# Calculate Theta (Angle relative to -Y axis)
 	cone_axis = np.array([0, -1, 0])
-	cos_theta = (rel_pos @ cone_axis) / dists
+	cos_theta = (r_dust_dimor @ cone_axis) / dist_dust_dimor
 	theta = np.degrees(np.arccos(np.clip(cos_theta, -1.0, 1.0)))
 
-	return {'dists': dists, 'speed_dsb': speed_dsb,
-	        'speed_dimor': speed_dimor, 'theta': theta, 'ids': ids}
+	# Eccentricity with respect to the DSB.
+	dist_dust_dsb = np.linalg.norm(r_dust_dsb, axis=1)
+	h_vec = np.cross(r_dust_dsb, v_dust_dsb)
+	e_vec = np.cross(v_dust_dsb, h_vec) / MU - r_dust_dsb / dist_dust_dsb[:, np.newaxis]
+	e = np.linalg.norm(e_vec, axis=1)
+
+	return {'dist_dust_dsb': dist_dust_dsb,
+	        'dist_dust_dimor': dist_dust_dimor,
+	        'speed_dust_dsb': speed_dust_dsb,
+	        'speed_dust_dimor': speed_dust_dimor,
+	        'theta': theta,
+	        'e_dsb': e,
+	        'ids': ids,
+					}
 
 def process_data(data_dir, RUN_NUMBERS, t0_vars, fraction=1.0):
 	"""
@@ -108,9 +120,9 @@ def process_data(data_dir, RUN_NUMBERS, t0_vars, fraction=1.0):
 
 		# use dust ID to get their initial distance and theta
 		mask = np.isin(t0_vars['ids'], dust_ids)
-		dist_sel = t0_vars['dists'][mask]
-		speed_dimor_sel = t0_vars['speed_dimor'][mask]
-		speed_dsb_sel = t0_vars['speed_dsb'][mask]
+		dist_sel = t0_vars['dist_dust_dimor'][mask]
+		speed_dimor_sel = t0_vars['speed_dust_dimor'][mask]
+		speed_dsb_sel = t0_vars['speed_dust_dsb'][mask]
 		theta_sel = t0_vars['theta'][mask]
 
 		all_x.append(x_proj)
