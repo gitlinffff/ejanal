@@ -4,6 +4,11 @@ import os, pickle
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as colors
+import pandas as pd
+
+G = 6.6743e-11  # m^3 / kg s^2
+M_SYSTEM = 5.5e11  # kg
+MU = G * M_SYSTEM
 
 def load_particle_data(filepath):
   """
@@ -83,7 +88,8 @@ def process_data(data_dir, RUN_NUMBERS, t0_vars, fraction=1.0):
 	"""
 	r_sky_north = get_r_sky_north()
 
-	all_x, all_y, all_dist, all_speed_dimor, all_speed_dsb, all_theta = [], [], [], [], [], []
+	t0_df = pd.DataFrame(t0_vars).set_index('ids')
+	all_data = []
 	for run_idx in RUN_NUMBERS:
 		# Load the target dataset (e.g., Day 11)
 		filepath = os.path.join(data_dir, f"{run_idx:03d}_snapshots.pkl")
@@ -118,62 +124,119 @@ def process_data(data_dir, RUN_NUMBERS, t0_vars, fraction=1.0):
 		x_proj = r_dust @ l1    # x coordinate
 		y_proj = r_dust @ l2    # y coordinate
 
-		# use dust ID to get their initial distance and theta
-		mask = np.isin(t0_vars['ids'], dust_ids)
-		dist_sel = t0_vars['dist_dust_dimor'][mask]
-		speed_dimor_sel = t0_vars['speed_dust_dimor'][mask]
-		speed_dsb_sel = t0_vars['speed_dust_dsb'][mask]
-		theta_sel = t0_vars['theta'][mask]
+		# Join on particle ID so projected positions and T0 values stay aligned.
+		projected_df = pd.DataFrame({'ids': dust_ids, 'x': x_proj, 'y': y_proj}).set_index('ids')
+		all_data.append(projected_df.join(t0_df, how='inner'))
 
-		all_x.append(x_proj)
-		all_y.append(y_proj)
-		all_dist.append(dist_sel)
-		all_speed_dimor.append(speed_dimor_sel)
-		all_speed_dsb.append(speed_dsb_sel)
-		all_theta.append(theta_sel)
+	combined = pd.concat(all_data, ignore_index=True)
+	return combined
 
-	return {
-			'x': np.hstack(all_x),
-			'y': np.hstack(all_y),
-			'dist': np.hstack(all_dist),
-			'v_d2dimor': np.hstack(all_speed_dimor),
-			'v_d2dsb': np.hstack(all_speed_dsb),
-			'theta': np.hstack(all_theta)
-	}
-
-def plot_t0vars_distribution(data_dict, day_code, output_dir, sort_speed=False):
+def plot_t0vars_distribution(data_df, day_code, output_dir, sort=False):
 	day = day_code.split('_')[1]
-	alpha = 0.5
+	alpha = 1
+	lim = 5000e3
 
-	# Accessing dictionary values for brevity
-	all_x = data_dict['x']
-	all_y = data_dict['y']
-	all_dist = data_dict['dist']
-	all_v_d2dimor = data_dict['v_d2dimor']
-	all_v_d2dsb = data_dict['v_d2dsb']
-	all_theta = data_dict['theta']
+	# Use the aligned columns from process_data().
+	all_x = data_df['x'].to_numpy()
+	all_y = data_df['y'].to_numpy()
+	all_dist = data_df['dist_dust_dimor'].to_numpy()
+	all_dist_dsb = data_df['dist_dust_dsb'].to_numpy()
+	all_v_d2dimor = data_df['speed_dust_dimor'].to_numpy()
+	all_v_d2dsb = data_df['speed_dust_dsb'].to_numpy()
+	all_theta = data_df['theta'].to_numpy()
+	all_e_dsb = data_df['e_dsb'].to_numpy()
 
-	if (0):
-		print("Plot T0 distance from Dimorphos...", flush=True)
+#	for values, label, title, filename in (
+#		(all_dist_dsb, 'Initial Distance from DSB [m]', 'Initial Distance from DSB', 'init_distance_dsb_2.png'),
+#	):
+#		print(f"Plot T0 {title.lower()}...", flush=True)
+#		plt.figure(figsize=(8, 7))
+#		sca = plt.scatter(all_x, all_y, c=values, s=0.5, cmap='viridis', alpha=alpha)
+#		plt.colorbar(sca, label=label)
+#		plt.xlim(-lim, lim)
+#		plt.ylim(-lim, lim)
+#		plt.xlabel('HST View Plane X [m]')
+#		plt.ylabel('HST View Plane Y [m]')
+#		plt.title(rf'{title} Distribution ($T_0$+{day}day HST FOV)')
+#		plt.gca().set_aspect('equal', adjustable='box')
+#		plt.savefig(os.path.join(output_dir, filename), dpi=300, bbox_inches='tight', pad_inches=0.1)
+#		plt.close()
+
+	if (1):
+		print("Plot T0 Eccentricity relative to DSB...", flush=True)
 		plt.figure(figsize=(8, 7))
-		sca = plt.scatter(all_x, all_y, c=all_dist,
-											 s=0.5, cmap='viridis', alpha=alpha,
-											vmin=0, vmax=600)
-		plt.colorbar(sca, label='Initial Distance from Dimorphos [m]')
-		plt.xlim(-2000e3, 2000e3)
-		plt.ylim(-2000e3, 2000e3)
+		plot_x, plot_y, values = all_x, all_y, all_e_dsb
+		if sort:
+			# Sort descending (low values on top of image)
+			sort_idx = np.argsort(all_e_dsb)[::-1]
+			plot_x = all_x[sort_idx]
+			plot_y = all_y[sort_idx]
+			values = all_e_dsb[sort_idx]
+		sca = plt.scatter(plot_x, plot_y, c=values,
+											s=0.5, cmap='tab20', alpha=alpha,
+											norm=colors.LogNorm(vmin=1e-1, vmax=1e2))
+		plt.colorbar(sca, label='Initial Eccentricity relative to DSB')
+		plt.xlim(-lim, lim)
+		plt.ylim(-lim, lim)
 		plt.xlabel('HST View Plane X [m]')
 		plt.ylabel('HST View Plane Y [m]')
-		plt.title(rf'Initial Distance Distribution ($T_0$+{day}day HST FOV)')
+		plt.title(rf'Initial Eccentricity Distribution ($T_0$+{day}day HST FOV)')
 		plt.gca().set_aspect('equal', adjustable='box')
-		plt.savefig(os.path.join(output_dir, "init_distance.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
+		plt.savefig(os.path.join(output_dir, "init_e_dsb.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
+		plt.close()
+
+	if (1):
+		print("Plot T0 Distance from DSB...", flush=True)
+		plt.figure(figsize=(8, 7))
+		plot_x, plot_y, values = all_x, all_y, all_dist_dsb
+		if sort:
+			# Sort descending (low values on top of image)
+			sort_idx = np.argsort(all_dist_dsb)[::-1]
+			plot_x = all_x[sort_idx]
+			plot_y = all_y[sort_idx]
+			values = all_dist_dsb[sort_idx]
+		sca = plt.scatter(plot_x, plot_y, c=values,
+											s=0.5, cmap='tab20', alpha=alpha,
+											norm=colors.LogNorm(vmin=1e3, vmax=1.5e3))
+		plt.colorbar(sca, label='Iniitial Distance from DSB [m]')
+		plt.xlim(-lim, lim)
+		plt.ylim(-lim, lim)
+		plt.xlabel('HST View Plane X [m]')
+		plt.ylabel('HST View Plane Y [m]')
+		plt.title(rf'Initial Distance from DSB ($T_0$+{day}day HST FOV)')
+		plt.gca().set_aspect('equal', adjustable='box')
+		plt.savefig(os.path.join(output_dir, "init_distance_dsb.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
+		plt.close()
+
+
+	if (1):
+		print("Plot T0 Distance from Dimorphos...", flush=True)
+		plt.figure(figsize=(8, 7))
+		plot_x, plot_y, values = all_x, all_y, all_dist
+		if sort:
+			# Sort descending (low values on top of image)
+			sort_idx = np.argsort(all_dist)[::-1]
+			plot_x = all_x[sort_idx]
+			plot_y = all_y[sort_idx]
+			values = all_dist[sort_idx]
+		sca = plt.scatter(plot_x, plot_y, c=values,
+											s=0.5, cmap='tab20', alpha=alpha,
+											norm=colors.LogNorm(vmin=50, vmax=1e3))
+		plt.colorbar(sca, label='Iniitial Distance from Dimorphos [m]')
+		plt.xlim(-lim, lim)
+		plt.ylim(-lim, lim)
+		plt.xlabel('HST View Plane X [m]')
+		plt.ylabel('HST View Plane Y [m]')
+		plt.title(rf'Initial Distance from Dimorphos ($T_0$+{day}day HST FOV)')
+		plt.gca().set_aspect('equal', adjustable='box')
+		plt.savefig(os.path.join(output_dir, "init_distance_dimor.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
 		plt.close()
 
 	if (1):
 		print("Plot T0 speed relative to Dimorphos...", flush=True)
 		plt.figure(figsize=(8, 7))
 		plot_x, plot_y, plot_speed = all_x, all_y, all_v_d2dimor
-		if sort_speed:
+		if sort:
 			# Sort descending (low speed on top of image)
 			sort_idx = np.argsort(all_v_d2dimor)[::-1]
 			plot_x = all_x[sort_idx]
@@ -181,10 +244,10 @@ def plot_t0vars_distribution(data_dict, day_code, output_dir, sort_speed=False):
 			plot_speed = all_v_d2dimor[sort_idx]
 		sca = plt.scatter(plot_x, plot_y, c=plot_speed,
 											s=0.5, cmap='tab20', alpha=alpha,
-											norm=colors.LogNorm(vmin=0.06, vmax=0.11))
+											norm=colors.LogNorm(vmin=0.07, vmax=0.5))
 		plt.colorbar(sca, label='Initial speed relative to Dimorphos [m/s]')
-		plt.xlim(-2000e3, 2000e3)
-		plt.ylim(-2000e3, 2000e3)
+		plt.xlim(-lim, lim)
+		plt.ylim(-lim, lim)
 		plt.xlabel('HST View Plane X [m]')
 		plt.ylabel('HST View Plane Y [m]')
 		plt.title(rf'Initial speed Distribution ($T_0$+{day}day HST FOV)')
@@ -196,7 +259,7 @@ def plot_t0vars_distribution(data_dict, day_code, output_dir, sort_speed=False):
 		print("Plot T0 speed relative to DSB...", flush=True)
 		plt.figure(figsize=(8, 7))
 		plot_x, plot_y, plot_speed = all_x, all_y, all_v_d2dsb
-		if sort_speed:
+		if sort:
 			# Sort descending (low speed on top of image)
 			sort_idx = np.argsort(all_v_d2dsb)[::-1]
 			plot_x = all_x[sort_idx]
@@ -204,10 +267,10 @@ def plot_t0vars_distribution(data_dict, day_code, output_dir, sort_speed=False):
 			plot_speed = all_v_d2dsb[sort_idx]
 		sca = plt.scatter(plot_x, plot_y, c=plot_speed,
 											s=0.5, cmap='tab20', alpha=alpha,
-											norm=colors.LogNorm(vmin=0.15, vmax=0.3))
+											norm=colors.LogNorm(vmin=0.18, vmax=0.8))
 		plt.colorbar(sca, label='Initial speed relative to DSB [m/s]')
-		plt.xlim(-2000e3, 2000e3)
-		plt.ylim(-2000e3, 2000e3)
+		plt.xlim(-lim, lim)
+		plt.ylim(-lim, lim)
 		plt.xlabel('HST View Plane X [m]')
 		plt.ylabel('HST View Plane Y [m]')
 		plt.title(rf'Initial speed Distribution ($T_0$+{day}day HST FOV)')
@@ -215,34 +278,43 @@ def plot_t0vars_distribution(data_dict, day_code, output_dir, sort_speed=False):
 		plt.savefig(os.path.join(output_dir, "init_v_d2dsb.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
 		plt.close()
 
-	if (0):
-		print("Plot T0 angle within the cone...", flush=True)
+	if (1):
+		print("Plot T0 angle within the position cone...", flush=True)
 		plt.figure(figsize=(8, 7))
-		sca = plt.scatter(all_x, all_y, c=all_theta,
-											 s=0.5, cmap='viridis', alpha=alpha,
-											 vmin=0, vmax=90)
-		plt.colorbar(sca, label='Initial Angle in the Cone [degree]')
-		plt.xlim(-2000e3, 2000e3)
-		plt.ylim(-2000e3, 2000e3)
+		plot_x, plot_y, values = all_x, all_y, all_theta
+		if sort:
+			# Sort descending (low values on top of image)
+			sort_idx = np.argsort(all_theta)[::-1]
+			plot_x = all_x[sort_idx]
+			plot_y = all_y[sort_idx]
+			values = all_theta[sort_idx]
+		sca = plt.scatter(plot_x, plot_y, c=values,
+											s=0.5, cmap='tab20', alpha=alpha,
+											norm=colors.LogNorm(vmin=1, vmax=90))
+		plt.colorbar(sca, label='Initial Angle in the Position Cone [degree]')
+		plt.xlim(-lim, lim)
+		plt.ylim(-lim, lim)
 		plt.xlabel('HST View Plane X [m]')
 		plt.ylabel('HST View Plane Y [m]')
-		plt.title(rf'Initial Angle Distribution ($T_0$+{day}day HST FOV)')
+		plt.title(rf'Initial Angle in the Position Cone ($T_0$+{day}day HST FOV)')
 		plt.gca().set_aspect('equal', adjustable='box')
 		plt.savefig(os.path.join(output_dir, "init_angle.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
 		plt.close()
-	
+
 	print(f"Images saved to {output_dir}")
 
 if __name__ == "__main__":
-	day_code = "day_11.86"
-	DATA_DIR = f"/home/linfel/linfel_data/data_high_shortterm_snapshot_data/{day_code}_bldrm"
-	RUN_NUMBERS = range(26, 39, 1)
-	OUTPUT_DIR = f"/home/linfel/linfel_data/shortterm_anal/{day_code}_bldrm"
+	day_code = "day_64.44"
+	DATA_DIR = f"/Users/linfel/didymos/data_high_longterm_snapshot_data/{day_code}"
+	RUN_NUMBERS = range(35, 50, 1)
+	T0_DATA_PATH = "/Users/linfel/didymos/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl"
+	OUTPUT_DIR = f"/Users/linfel/didymos/longterm_anal/t0var_HST_FOV/{day_code}"
+	PLOT_FRAC = 0.005
 	os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 	# get all particles' ID, distance, and theta from T0 snapshot 
-	t0_vars = get_T0_vars("/home/linfel/linfel_data/data_high_shortterm_snapshot_data/day_0/001_snapshots.pkl")
+	t0_vars = get_T0_vars(T0_DATA_PATH)
 	# associate particle's coordinates on view plane with their initial distance and theta
-	all_data = process_data(DATA_DIR, RUN_NUMBERS, t0_vars, 0.1)
+	all_data = process_data(DATA_DIR, RUN_NUMBERS, t0_vars, PLOT_FRAC)
 	# create the plot
 	plot_t0vars_distribution(all_data, day_code, OUTPUT_DIR, True)
