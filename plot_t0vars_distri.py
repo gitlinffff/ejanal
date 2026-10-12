@@ -73,12 +73,19 @@ def get_T0_vars(filepath):
 	e_vec = np.cross(v_dust_dsb, h_vec) / MU - r_dust_dsb / dist_dust_dsb[:, np.newaxis]
 	e = np.linalg.norm(e_vec, axis=1)
 
+	# Osculating semimajor axis relative to DSB, treating the system as a point mass.
+	# Positive for bound orbits, negative for unbound orbits, infinite at escape.
+	v2_dust_dsb = np.sum(v_dust_dsb**2, axis=1)
+	with np.errstate(divide='ignore'):
+		a_dsb = 1.0 / (2.0 / dist_dust_dsb - v2_dust_dsb / MU)
+
 	return {'dist_dust_dsb': dist_dust_dsb,
 	        'dist_dust_dimor': dist_dust_dimor,
 	        'speed_dust_dsb': speed_dust_dsb,
 	        'speed_dust_dimor': speed_dust_dimor,
 	        'theta': theta,
 	        'e_dsb': e,
+	        'a_dsb': a_dsb,
 	        'ids': ids,
 					}
 
@@ -145,6 +152,7 @@ def plot_t0vars_distribution(data_df, day_code, output_dir, sort=False):
 	all_v_d2dsb = data_df['speed_dust_dsb'].to_numpy()
 	all_theta = data_df['theta'].to_numpy()
 	all_e_dsb = data_df['e_dsb'].to_numpy()
+	all_a_dsb = data_df['a_dsb'].to_numpy()
 
 #	for values, label, title, filename in (
 #		(all_dist_dsb, 'Initial Distance from DSB [m]', 'Initial Distance from DSB', 'init_distance_dsb_2.png'),
@@ -183,6 +191,32 @@ def plot_t0vars_distribution(data_df, day_code, output_dir, sort=False):
 		plt.title(rf'Initial Eccentricity Distribution ($T_0$+{day}day HST FOV)')
 		plt.gca().set_aspect('equal', adjustable='box')
 		plt.savefig(os.path.join(output_dir, "init_e_dsb.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
+		plt.close()
+
+	if (1):
+		print("Plot T0 semimajor axis relative to DSB...", flush=True)
+		plt.figure(figsize=(8, 7))
+		# Parabolic states have no finite semimajor axis to colorcode.
+		finite = np.isfinite(all_a_dsb)
+		plot_x, plot_y, values = all_x[finite], all_y[finite], all_a_dsb[finite]
+		if sort:
+			# Sort descending (low values on top of image)
+			sort_idx = np.argsort(values)[::-1]
+			plot_x = plot_x[sort_idx]
+			plot_y = plot_y[sort_idx]
+			values = values[sort_idx]
+		a_lim = max(1e3, np.max(np.abs(values))) if values.size else 1e3
+		sca = plt.scatter(plot_x, plot_y, c=values,
+											s=0.5, cmap='tab20', alpha=alpha,
+											norm=colors.SymLogNorm(linthresh=1e1, vmin=-1e5, vmax=1e2))
+		plt.colorbar(sca, label='Initial Semimajor Axis relative to DSB [m]')
+		plt.xlim(-lim, lim)
+		plt.ylim(-lim, lim)
+		plt.xlabel('HST View Plane X [m]')
+		plt.ylabel('HST View Plane Y [m]')
+		plt.title(rf'Initial Semimajor Axis Distribution ($T_0$+{day}day HST FOV)')
+		plt.gca().set_aspect('equal', adjustable='box')
+		plt.savefig(os.path.join(output_dir, "init_a_dsb.png"), dpi=300, bbox_inches='tight', pad_inches=0.1)
 		plt.close()
 
 	if (1):

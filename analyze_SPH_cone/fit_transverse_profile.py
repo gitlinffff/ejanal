@@ -98,6 +98,17 @@ def relative_weights(logit_ratios: np.ndarray) -> np.ndarray:
 	return np.column_stack((np.ones(len(ratios)), np.cumprod(ratios, axis=1)))
 
 
+def synthesize_unit_weight_profile(
+	basis_profiles: np.ndarray, size_weights: np.ndarray, shift_px: float = 0.0,
+) -> np.ndarray:
+	"""Synthesize the no-v_perp-fit reference with every q_sk fixed to one."""
+	q_ones = np.ones(basis_profiles.shape[:2])
+	profile = common.synthesize_profile(basis_profiles, size_weights, q_ones)
+	if shift_px != 0.0:
+		profile = shift_profile(profile, shift_px, order=1, mode="constant", cval=0.0, prefilter=False)
+	return profile
+
+
 def fit_profile(
 	basis_profiles: np.ndarray, size_weights: np.ndarray, observed: np.ndarray,
 	errors: np.ndarray, across: np.ndarray, fit_mask: np.ndarray, max_shift_px: float,
@@ -197,7 +208,7 @@ def write_weight_table(
 def plot_profile_comparison(
 	path: Path, across: np.ndarray, observed: np.ndarray, errors: np.ndarray,
 	bootstrap_profiles: np.ndarray, synthetic: np.ndarray, baseline: np.ndarray,
-	model: np.ndarray, fit_mask: np.ndarray,
+	model: np.ndarray, unit_weight_model: np.ndarray, fit_mask: np.ndarray,
 ) -> None:
 	fig, ax = common.plt.subplots(figsize=(9, 5.5), constrained_layout=True)
 	if len(bootstrap_profiles):
@@ -208,6 +219,8 @@ def plot_profile_comparison(
 	ax.plot(across, observed, color="#2457A7", lw=1.8, label="HST profile")
 	ax.plot(across, model, color="#D55E00", lw=1.8, label="Dust + fitted baseline")
 	ax.plot(across, synthetic, color="#2A9D8F", lw=1.5, ls="--", label="Synthetic dust only")
+	ax.plot(across, unit_weight_model, color="#7B2CBF", lw=1.5, ls="-.",
+		label=r"$q_{sk}=1$ dust + fitted baseline")
 	ax.plot(across, baseline, color="#555555", lw=1.2, ls=":", label="Fitted residual baseline")
 	ax.axvspan(across[fit_mask][0], across[fit_mask][-1], color="black", alpha=0.035, label="Fitted pixels")
 	ax.set(xlabel="Transverse distance from tail axis [pixels]",
@@ -372,6 +385,18 @@ def main() -> None:
 		result = fit_profile(basis_profiles, effective_weights, hst_profile, errors, across, fit_mask,
 			args.max_shift_px, args.lambda_size, args.lambda_velocity, args.monotonic_weights,
 			args.baseline_order)
+		unit_weight_dust = synthesize_unit_weight_profile(
+			basis_profiles, effective_weights, result["shift_px"])
+		unit_weight_model = unit_weight_dust + result["baseline_profile"]
+		unit_weight_residual = ((unit_weight_model[fit_mask] - hst_profile[fit_mask])
+			/ errors[fit_mask])
+		unit_weight_metrics = {
+			"chi2": float(unit_weight_residual @ unit_weight_residual),
+			"weighted_rmse": float(np.sqrt(np.mean(unit_weight_residual**2))),
+			"rmse": float(np.sqrt(np.mean(
+				(unit_weight_model[fit_mask] - hst_profile[fit_mask]) ** 2))),
+			"uses_fitted_baseline_without_refitting": True,
+		}
 		results[bin_count] = (result, velocity_bins, snapshot_counts)
 		bootstrap_low, bootstrap_high = (np.nanpercentile(bootstrap_profiles, (16.0, 84.0), axis=0)
 			if len(bootstrap_profiles) else (hst_profile - errors, hst_profile + errors))
@@ -380,17 +405,23 @@ def main() -> None:
 			"aic", "bic", "n_data", "nominal_parameter_count", "shift_px", "baseline_b0",
 			"baseline_b1_per_px", "success", "nfev")}
 		metrics["profile_pixels_within_bootstrap_68pct"] = float(within.sum() / fit_mask.sum())
+		metrics["q1_chi2"] = unit_weight_metrics["chi2"]
+		metrics["q1_weighted_rmse"] = unit_weight_metrics["weighted_rmse"]
+		metrics["q1_rmse"] = unit_weight_metrics["rmse"]
+		metrics["chi2_improvement_from_vperp_fit"] = unit_weight_metrics["chi2"] - result["chi2"]
 		metrics["vperp_bin_count"] = bin_count
 		comparison.append(metrics)
 		write_weight_table(case_dir / "w_vperp_r.csv", runs, radius, sampled_weights,
 			effective_weights, velocity_bins, result, snapshot_counts)
 		plot_profile_comparison(case_dir / "transverse_profile_comparison.png", across,
 			hst_profile, errors, bootstrap_profiles, result["synthetic_profile"],
-			result["baseline_profile"], result["profile"], fit_mask)
+			result["baseline_profile"], result["profile"], unit_weight_model, fit_mask)
 		np.savez_compressed(case_dir / "transverse_profiles.npz", across_px=across,
 			observed_profile=hst_profile, profile_error=errors,
 			baseline_corrected_observed=hst_profile - result["baseline_profile"],
 			synthetic_dust_profile=result["synthetic_profile"],
+			q1_synthetic_dust_profile=unit_weight_dust,
+			q1_dust_plus_fitted_baseline=unit_weight_model,
 			residual_baseline=result["baseline_profile"], combined_model=result["profile"],
 			fit_mask=fit_mask)
 		(case_dir / "fit_summary.json").write_text(json.dumps({
@@ -398,6 +429,7 @@ def main() -> None:
 			"optimizer_message": result["message"],
 			"baseline": {"order": result["baseline_order"], "b0": result["baseline_b0"],
 				"b1_per_px": result["baseline_b1_per_px"]},
+			"q1_reference": unit_weight_metrics,
 			"vperp_edges_cm_s": velocity_bins["bin_edges"].tolist(),
 			"vperp_medians_cm_s": velocity_bins["bin_medians"].tolist(),
 		}, indent=2) + "\n")
