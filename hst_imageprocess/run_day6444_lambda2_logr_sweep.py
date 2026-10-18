@@ -118,9 +118,9 @@ def main():
 		for stop in STOPS:
 			run_numbers = range(START, stop + 1, step)
 			simulation_data = fit.process_simu_intensity(
-				str(SIMULATION_DIR), run_numbers, x_km, y_km
+				str(SIMULATION_DIR), run_numbers, x_km, y_km, return_count_maps=True
 			)
-			sim_stack, radius, _ = simulation_data
+			sim_stack, radius, _, _ = simulation_data
 
 			for lambda_second in LAMBDA_SECOND_VALUES:
 				fit.REG_LAMBDA_SECOND = lambda_second

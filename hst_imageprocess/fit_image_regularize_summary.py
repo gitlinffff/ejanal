@@ -37,6 +37,8 @@ REG_LAMBDA_SECOND = 0.0
 REG_WEIGHT_FLOOR = 1e-30
 # Lambdas scale derivative penalties integrated over x = log10(radius), so retune them after changing grids.
 
+MIN_FIT_PARTICLE_FRACTION = 0.01  # Active only when f_j_fit is strictly greater.
+
 # ==================== h5 save and load file ========================
 def save_array_to_h5(file_path, data_name, data):
 	start_time = time.time()
@@ -156,7 +158,8 @@ def load_observation_image(file_path, day_code, data_name, output_dir):
 		"finite_max": finite_max,
 	}
 
-def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
+def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km, *, return_count_maps=False):
+	"""Project brightness; optionally return unweighted particle maps as a fourth item."""
 	# Parameters
 	m = 1.7 - 0.01j       # refractive index of particle
 	lambda0 = 555.6e-9    # wavelength in vacuum (m)
@@ -180,6 +183,7 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 	yedges = y_km * 1e3
 
 	irrad_maps = []
+	count_maps = []
 	rlist = []
 	Np_list = []
 
@@ -247,6 +251,9 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 			density=False  # Set True if you want normalized density
 		)
 		irrad_map = irrad_map.T
+		if return_count_maps:
+			counts, _, _ = np.histogram2d(x_proj, y_proj, bins=[xedges, yedges])
+			count_maps.append(counts.T.astype(np.int64))
 
 		# Consider solid angle of pixel to align the unit as HST data
 		# and consider WFC3 F350LP filter
@@ -260,7 +267,10 @@ def process_simu_intensity(simu_data_dir, RUN_NUMBERS, x_km, y_km):
 
 	sim_stack = np.stack(irrad_maps, axis=-1)  # shape: (ny, nx, n_sizes)
 	
-	return sim_stack, np.array(rlist), np.array(Np_list)
+	result = (sim_stack, np.array(rlist), np.array(Np_list))
+	if return_count_maps:
+		return result + (np.stack(count_maps, axis=-1),)
+	return result
 
 def log_weight_values(weights):
 	return np.log10(weights + REG_WEIGHT_FLOOR)
@@ -328,10 +338,8 @@ def prepare_linear_fit_inputs(simu, obsr, roi_mask_1d):
 	valid_mask = finite_obs & finite_basis
 
 	if roi_mask_1d.shape != valid_mask.shape:
-		print("Error: ROI mask shape mismatch. Using only finite observation/model mask.")
-		combined_mask = valid_mask
-	else:
-		combined_mask = valid_mask & roi_mask_1d
+		raise ValueError("ROI mask shape must match the flattened image shape.")
+	combined_mask = valid_mask & roi_mask_1d
 
 	return fit_input_X, fit_input_Y, fit_input_X[combined_mask, :], fit_input_Y[combined_mask], combined_mask
 
@@ -340,21 +348,35 @@ def calculate_basis_observability(fit_input_X, fit_input_X_filtered, combined_ma
 	positive_X = np.where(np.isfinite(fit_input_X) & (fit_input_X > 0.0), fit_input_X, 0.0)
 	full_flux = np.sum(positive_X, axis=0)
 	roi_flux = np.sum(positive_X[combined_mask], axis=0)
-	f_j = np.divide(roi_flux, full_flux, out=np.zeros_like(roi_flux), where=full_flux > 0.0)
 	a_j = np.linalg.norm(fit_input_X_filtered / sigma_bg, axis=0)
 	max_a = np.max(a_j, initial=0.0)
 	s_j = a_j / max_a if max_a > 0.0 else np.zeros_like(a_j)
-	classification = np.where(a_j > 0.0, "active", "inactive")
 	return {
 		"full_flux": full_flux,
 		"roi_flux": roi_flux,
 		"a_j": a_j,
 		"s_j": s_j,
-		"f_j": f_j,
-		"classification": classification,
 	}
 
-def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
+def calculate_particle_coverage(count_stack, Np, roi_mask_1d):
+	"""Fraction of all dataset particles projected into a supplied pixel mask."""
+	count_stack = np.asarray(count_stack)
+	Np = np.asarray(Np)
+	roi_mask_1d = np.asarray(roi_mask_1d, dtype=bool)
+	if count_stack.ndim != 3 or Np.shape != (count_stack.shape[-1],):
+		raise ValueError("Particle count maps and total counts must match the basis datasets.")
+	if roi_mask_1d.shape != (np.prod(count_stack.shape[:2]),):
+		raise ValueError("ROI mask shape must match the flattened particle count map.")
+	if np.any(~np.isfinite(count_stack)) or np.any(count_stack < 0) or np.any(~np.isfinite(Np)) or np.any(Np < 0):
+		raise ValueError("Particle counts must be finite and nonnegative.")
+	Np_roi = count_stack.reshape(-1, count_stack.shape[-1])[roi_mask_1d].sum(axis=0)
+	if np.any(count_stack.sum(axis=(0, 1)) > Np):
+		raise ValueError("In-image particle counts cannot exceed total dataset counts.")
+	f_j = np.divide(Np_roi, Np, out=np.full(Np.shape, np.nan), where=Np > 0)
+	return {"Np_roi": Np_roi, "f_j": f_j}
+
+def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg, *, count_stack, Np):
+	"""Fit bases exceeding the ROI particle-fraction cutoff; restore full-size outputs."""
 	if sigma_bg is None or not np.isfinite(sigma_bg) or sigma_bg <= 0.0:
 		raise ValueError("sigma_bg must be a positive finite background-noise standard deviation.")
 
@@ -374,6 +396,22 @@ def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
 		sigma_bg,
 	)
 
+	if np.shape(count_stack) != np.shape(simu):
+		raise ValueError("Particle count maps must match the intensity stack shape.")
+	observability.update(calculate_particle_coverage(count_stack, Np, roi_mask_1d))
+	fit_coverage = calculate_particle_coverage(count_stack, Np, combined_mask)
+	observability["Np_roi_fit"] = fit_coverage["Np_roi"]
+	observability["f_j_fit"] = fit_coverage["f_j"]
+	active_basis = (np.asarray(Np) > 0) & (observability["f_j_fit"] > MIN_FIT_PARTICLE_FRACTION)
+	observability["classification"] = np.where(active_basis, "active", "inactive")
+	if not np.any(active_basis):
+		raise ValueError(f"No basis datasets satisfy f_j_fit > {MIN_FIT_PARTICLE_FRACTION:g} in the valid fitted ROI.")
+
+	# Fit and regularize only retained bases on their actual radius grid.
+	fit_input_X_filtered = fit_input_X_filtered[:, active_basis]
+	radius = np.asarray(radius)[active_basis]
+	N_active = int(np.count_nonzero(active_basis))
+
 	# --- min/max values ---
 	sim_min = np.min(fit_input_X_filtered)
 	sim_max = np.max(fit_input_X_filtered)
@@ -390,15 +428,15 @@ def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
 	      f"{'HST Observation':<20} {hst_min:>15.2e} {hst_max:>15.2e}", flush=True)
 
 	# set initial weights
-	initial_weights = np.ones(N_basis)
+	initial_weights = np.ones(N_active)
 #	initial_weights = np.array([1.48607575e-01, 2.03574515e-01, 3.44638220e-01, 4.84672084e-01,
 #															5.36902768e-01, 5.75193493e-01, 6.08559074e-01, 5.99757568e-01,
 #															5.61236310e-01, 4.91978292e-01, 3.86263984e-01, 2.45922593e-01,
 #															7.13588707e-09, 7.13588707e-09])
 
 	# Define bounds: All weights must be between 0 and infinity
-	lower_bounds = np.zeros(N_basis)
-	upper_bounds = np.ones(N_basis) * np.inf # Or a physical upper limit
+	lower_bounds = np.zeros(N_active)
+	upper_bounds = np.ones(N_active) * np.inf # Or a physical upper limit
 
 	# least square fitting
 	result = least_squares(
@@ -450,8 +488,14 @@ def fit_weight(simu, obsr, roi_mask_1d, radius, sigma_bg):
 			REG_LAMBDA_SECOND * np.sum(second_width * second_derivative**2) / second_derivative.size
 		)
 
-	# Calculate final results
-	I_fit = (fit_input_X @ final_weights).reshape(np.shape(simu)[:2])
+	# Restore the original dataset order; excluded weights were not estimated.
+	active_weights = final_weights
+	active_errors = weight_errors
+	final_weights = np.zeros(N_basis)
+	weight_errors = np.full(N_basis, np.nan)
+	final_weights[active_basis] = active_weights
+	weight_errors[active_basis] = active_errors
+	I_fit = (fit_input_X[:, active_basis] @ active_weights).reshape(np.shape(simu)[:2])
 
 	fit_info = {
 		"fit_space": "linear_intensity",
@@ -487,7 +531,7 @@ def save_weight_table(file_path, radius, weights, errors, Np, observability):
 	"""Save fit results and per-basis observability while preserving legacy columns."""
 	header = [
 		"radius", "weights", "errors", "Np", "full_flux", "roi_flux",
-		"a_j", "s_j", "f_j", "classification",
+		"a_j", "s_j", "f_j", "Np_roi", "Np_roi_fit", "f_j_fit", "classification",
 	]
 	columns = [radius, weights, errors, Np] + [
 		observability[name] for name in header[4:]
@@ -664,11 +708,16 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		"-------------------",
 		"full_flux: sum(max(basis_pixel, 0)) over the full image",
 		"roi_flux: sum(max(basis_pixel, 0)) over fitted ROI pixels",
-		"f_j: roi_flux / full_flux",
+		"Np: all particles in each basis dataset, including particles outside the image",
+		"Np_roi: particles projected into the supplied geometric ROI (before finite-pixel filtering)",
+		"f_j: Np_roi / Np; NaN for an empty dataset (particle fraction, not brightness fraction)",
 		"a_j: L2 norm of basis ROI pixels / sigma_bg",
 		"s_j: a_j / max(a_j)",
-		"classification: active when a_j > 0; inactive only for an empty ROI basis column",
-		"classification_use: diagnostic only; no basis is excluded from this fit",
+		"Np_roi_fit: particles projected into valid finite fitted ROI pixels",
+		"f_j_fit: Np_roi_fit / Np; NaN for an empty dataset",
+		f"classification: active when Np > 0 and f_j_fit > {MIN_FIT_PARTICLE_FRACTION:g}; otherwise inactive",
+		"classification_use: inactive bases excluded from fitting and regularization; weights=0, errors=NaN",
+		"regularization_basis_grid: retained active radii only",
 		f"active_basis_count: {fit_info['observability_active_count']}",
 		f"inactive_basis_count: {fit_info['observability_inactive_count']}",
 		"diagnostic_table: w_r.csv",
@@ -731,8 +780,14 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 	hst_data, x_km, y_km, pixel_km, obs_info = observation_data
 
 	if simulation_data is None:
-		simulation_data = process_simu_intensity(SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km)
-	sim_stack, radius, Np = simulation_data
+		simulation_data = process_simu_intensity(
+			SIMU_DATA_DIR, RUN_NUMBERS, x_km, y_km, return_count_maps=True
+		)
+	if len(simulation_data) != 4:
+		raise ValueError("Prepared simulation_data requires particle count maps; use return_count_maps=True.")
+	sim_stack, radius, Np, count_stack = simulation_data
+	if count_stack.shape != sim_stack.shape:
+		raise ValueError("Particle count maps must match the intensity stack shape.")
 	if sim_stack.shape[-1] != len(RUN_NUMBERS) or len(radius) != len(RUN_NUMBERS):
 		raise ValueError("Prepared simulation data does not match the requested run-number range")
 	
@@ -744,11 +799,13 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 		raise ValueError(
 			f"ROI must be a 1D or 2D array, but {ROI_FILE} has shape {roi.shape}"
 		)
+	if roi.ndim == 2 and roi.shape != hst_data.shape:
+		raise ValueError("2D ROI shape must match the observation image shape.")
 	roi_flat = roi_flat.astype(bool, copy=False)
 	
 	# fit the weights
 	weights, errors, I_fit, fit_info, observability = fit_weight(
-		sim_stack, hst_data, roi_flat, radius, sigma_bg
+		sim_stack, hst_data, roi_flat, radius, sigma_bg, count_stack=count_stack, Np=Np
 	)
 	
 	# save the data

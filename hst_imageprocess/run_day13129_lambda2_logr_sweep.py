@@ -13,7 +13,7 @@ import plot_wr_fit_slope as powerlaw
 
 ROOT = Path("/Users/linfel/um_research/didymos")
 DAY_CODE = "day_131.29"
-START = 340
+START = 320
 STOPS = [500]
 STEPS = [2, 1]
 REG_MODE = "second_difference_log_weight"
@@ -118,9 +118,9 @@ def main():
 		for stop in STOPS:
 			run_numbers = range(START, stop + 1, step)
 			simulation_data = fit.process_simu_intensity(
-				str(SIMULATION_DIR), run_numbers, x_km, y_km
+				str(SIMULATION_DIR), run_numbers, x_km, y_km, return_count_maps=True
 			)
-			sim_stack, radius, _ = simulation_data
+			sim_stack, radius, _, _ = simulation_data
 
 			for lambda_second in LAMBDA_SECOND_VALUES:
 				fit.REG_LAMBDA_SECOND = lambda_second
