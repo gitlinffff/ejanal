@@ -22,6 +22,8 @@ SEP_SYS = 1170.0                # binary separation a [m], not dust semimajor ax
 S, Qpr = 1361.0, 1.0            # solar flux at 1 AU [W/m^2], pressure efficiency
 AU, c = 1.496e11, 299792458.0    # m, m/s
 rho_dust = 3000.0               # kg/m^3
+GROUP_NAMES = np.array(['periapsis_inside_or_on_rc', 'periapsis_outside_rc'])
+GROUP_COLORS = np.array(['#c83e4d', '#3478bd'])
 
 
 def load_particle_data(filepath):
@@ -132,7 +134,11 @@ def orbital_elements(r, v):
     parabolic = abs(energy) <= 8*np.finfo(float).eps*MU_SYS/distance
     a_p = np.full(len(r), np.inf)
     np.divide(-MU_SYS, 2*energy, out=a_p, where=~parabolic)
+    # q=a_p(1-e) away from parabolic escape. This equivalent expression
+    # avoids infinity*zero and works for bound, hyperbolic and radial states.
+    periapsis = np.sum(h*h, axis=1)/(MU_SYS*(1+e))
     return {'e': e, 'e_vec': e_vec, 'a_p_m': a_p, 'a_p_over_a': a_p/SEP_SYS,
+            'periapsis_m': periapsis,
             'bound': (energy < 0) & ~parabolic,
             'unbound': (energy > 0) & ~parabolic, 'parabolic': parabolic}
 
@@ -185,7 +191,33 @@ def calculate_regime(filepath, nu=None, sense=1):
     return {'ids': p[4:, 0].copy(), 'radius_dust_m': radius, 'epsilon': epsilon,
             'nu_signed': nu_signed, 'sense': sense, 'label': Path(filepath).stem,
             'e_forced': ef, 'above_e_f': bound & (elements['e'] > ef),
-            'below_e_f': bound & (elements['e'] <= ef), **elements, **radii}
+            'below_e_f': bound & (elements['e'] <= ef),
+            # Group 0 includes the boundary; group 1 strictly clears it.
+            # This is a periapsis diagnostic, not a proof of dynamical chaos.
+            'periapsis_group': (elements['periapsis_m'] > radii['r_c']*SEP_SYS).astype(np.uint8),
+            **elements, **radii}
+
+
+def save_particle_groups(data, output_path, source_snapshot):
+    """Export every reference-snapshot ID and its q/r_c group, not row order.
+
+    The HST script can join these labels to a later subset/reordering by ID.
+    Use one file per simulation: IDs can be reused in unrelated runs.
+    """
+    ids = np.asarray(data['ids'])
+    if (not np.isfinite(ids).all() or np.any(ids != np.floor(ids))
+            or np.any(abs(ids) >= 2**63) or len(np.unique(ids)) != len(ids)):
+        raise ValueError('group export requires unique finite int64 particle IDs')
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(output, schema_version=np.array(1), particle_ids=ids.astype(np.int64),
+                        group=data['periapsis_group'], group_names=GROUP_NAMES, group_colors=GROUP_COLORS,
+                        periapsis_m=data['periapsis_m'], r_c_m=data['r_c']*SEP_SYS,
+                        radius_dust_m=data['radius_dust_m'], eccentricity=data['e'],
+                        a_p_over_a=data['a_p_over_a'],
+                        source_snapshot=np.array(str(Path(source_snapshot).resolve())),
+                        mass_system_kg=np.array(M_SYSTEM), binary_separation_m=np.array(SEP_SYS),
+                        mass_fraction_secondary=np.array(MU2))
 
 
 def draw_boundaries(ax, data, x):
@@ -214,8 +246,8 @@ def draw_boundaries(ax, data, x):
                    label=r'$a_p=r_F/4$' + ('' if one_size else ' (range)') if i == 0 else None)
     if not one_size:
         ax.axvspan(rf_min/4, rf_max/4, color='#b77925', alpha=0.035)
-    # One forced-e curve for one grain size. For mixed sizes the point colors
-    # carry each grain's comparison; there is deliberately no single e_f line.
+    # One forced-e curve for one grain size; mixed sizes have no unique curve.
+    # Point colors instead show the periapsis groups on both panels.
     if one_size:
         ef = forced_eccentricity(x, eps_min, data['nu_signed'], data['sense'])
         ax.plot(x, ef, color='#2478ba', lw=1.8, label=r'$e_f(a_p)$')
@@ -266,10 +298,9 @@ def plot_regime(datasets, output_path, a_range=None):
             lo, hi = a_range
         x = np.geomspace(lo, hi, 2500)
         draw_boundaries(ax, data, x)
-        for mask, color, label in (
-            (data['above_e_f'], '#2478ba', r'$e_0>e_f(a_p)$ (left on increasing branch)'),
-            (data['below_e_f'], '#d58b29', r'$e_0\leq e_f(a_p)$ (right on increasing branch)'),
-        ):
+        for group, color, label in ((0, GROUP_COLORS[0], r'$q\leq r_c$'),
+                                     (1, GROUP_COLORS[1], r'$q>r_c$')):
+            mask = bound & (data['periapsis_group'] == group)
             ax.scatter(data['a_p_over_a'][mask], data['e'][mask], s=3, color=color,
                        alpha=0.25, rasterized=True, zorder=4, label=f'{label}: {mask.sum():,}')
         outside = np.count_nonzero(bound & ((data['a_p_over_a'] < lo) | (data['a_p_over_a'] > hi)))
@@ -281,8 +312,9 @@ def plot_regime(datasets, output_path, a_range=None):
         ax.legend(fontsize=7, ncol=2, loc='upper center', bbox_to_anchor=(0.5, -0.12))
         # Negative semimajor axes cannot go on the positive logarithmic bound
         # diagram. Keep every hyperbolic point in this signed-axis companion.
+        # Use the same periapsis groups for hyperbolas; q is still defined.
         unbound_ax.scatter(data['a_p_over_a'][unbound], data['e'][unbound], s=3,
-                           color='#727d88', alpha=0.25, rasterized=True)
+                           c=GROUP_COLORS[data['periapsis_group'][unbound]], alpha=0.25, rasterized=True)
         unbound_ax.axhline(1, color='#555555', lw=1, ls=':')
         unbound_ax.set(xlabel=r'Signed $a_p/a$ (negative = hyperbolic)',
                        ylabel=r'Initial eccentricity $e_0$', title=f"{unbound.sum():,} unbound particles (no bound-orbit $e_f$)")
@@ -300,7 +332,7 @@ def plot_regime(datasets, output_path, a_range=None):
                         transform=unbound_ax.transAxes, fontsize=8)
         for axis in (ax, unbound_ax):
             axis.grid(which='major', alpha=0.18)
-    fig.supxlabel('Colors compare each grain with its own forced curve; mixed-size boundaries are min/max envelopes.\n'
+    fig.supxlabel('Colors: reference osculating periapsis q <= r_c (red), q > r_c (blue); size-dependent boundaries are ranges.\n'
                   '*Corotation scales require matching rotation sense. Linear secular curves are approximate, not stability predictions.', fontsize=9)
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -314,15 +346,21 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, default=Path(__file__).parent/'results2'/'eccentricity_semimajor_axis.png')
     parser.add_argument('--nu', type=float, help='Override signed omega/Omega')
     parser.add_argument('--sense', type=int, choices=(-1, 1), default=1,
-                        help='Planar orbital sense for forced curves/colors: +1 prograde, -1 retrograde')
+                        help='Planar orbital sense for forced curves: +1 prograde, -1 retrograde')
     parser.add_argument('--a-range', nargs=2, type=float, metavar=('MIN', 'MAX'), help='Optional positive a_p/a zoom')
+    parser.add_argument('--groups-dir', type=Path, help='Group archives directory (default: <output parent>/particle_groups)')
     args = parser.parse_args(argv)
     datasets = [calculate_regime(path, args.nu, args.sense) for path in args.snapshots]
     plot_regime(datasets, args.output, args.a_range)
-    for data in datasets:
+    groups_dir = args.groups_dir or args.output.parent/'particle_groups'
+    for index, (path, data) in enumerate(zip(args.snapshots, datasets), start=1):
+        group_path = groups_dir/f'{index:02d}_{path.stem}_particle_groups.npz'
+        save_particle_groups(data, group_path, path)
         print(f"{data['label']}: {data['bound'].sum():,} bound, {data['unbound'].sum():,} unbound, "
               f"{data['parabolic'].sum():,} parabolic; e>own e_f: {data['above_e_f'].sum():,}, "
               f"e<=own e_f: {data['below_e_f'].sum():,}; signed nu={data['nu_signed']:.6g}, sense={data['sense']:+d}")
+        print(f"Groups: q<=r_c: {np.count_nonzero(data['periapsis_group'] == 0):,}, "
+              f"q>r_c: {np.count_nonzero(data['periapsis_group'] == 1):,}; saved {group_path.resolve()}")
     print(f'Saved {args.output.resolve()}')
 
 

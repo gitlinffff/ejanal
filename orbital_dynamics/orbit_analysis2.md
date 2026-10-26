@@ -83,20 +83,54 @@ e_f = omega_S / |sense*g_Q - omega|
 When |omega| is negligible compared with g_Q, e_f approaches (a_p/r_kappa)^4.
 An exact frequency match has divergent linear e_f, exposing the breakdown
 of small-e theory. The selected `--sense +1` (default) or `--sense -1` applies
-to the planar reference curve and color comparisons. It is not inferred from
+to the planar reference curve and returned forced-e comparisons. It is not inferred from
 each inclined particle's actual precession. Signed nu is inferred from the
 snapshot solar/binary geometry; `--nu VALUE` overrides it. For the examples,
 nu is negative relative to the binary's angular momentum, so the prograde
 reference curve has no apsidal-corotation divergence. The dotted r_sec is
 still the magnitude-matching length scale, as labeled by the figure footnote.
 
-Each bound point is colored by e0>e_f(a_p; its own grain radius) or
- e0<=e_f(a_p; its own grain radius). On an increasing e_f branch these are,
-respectively, the left and right sides of that curve at fixed eccentricity.
-Near a non-monotonic resonant branch, a global left/right designation can be
-ambiguous, so the exact inequalities are the authoritative labels.
-Comparing scalar e0 with e_f does not determine free eccentricity or stability:
-the initial eccentricity vector's direction also matters (PDF Eq. 3.7).
+## Saved periapsis groups and HST colors
+
+All particles are now colored by their reference-snapshot periapsis:
+red, group 0: q <= r_c; blue, group 1: q > r_c. The equality belongs to
+group 0. For bound orbits this is exactly the division a_p(1-e)=r_c.
+We compute q=|r cross v|^2/[GM(1+e)], which also remains defined for
+hyperbolic and parabolic orbits. This is a geometric osculating-periapsis
+diagnostic, not a guarantee of entering the chaotic zone or surviving.
+
+Each invocation automatically saves one compressed NPZ per input snapshot
+in `<output parent>/particle_groups/`; override with `--groups-dir DIR`.
+Names start with the input's 1-based index, followed by its filename stem.
+The archive contains `particle_ids`, `group` (0 or 1), names/colors,
+periapsis, r_c, grain radius, eccentricity, a_p/a, source snapshot path and
+binary parameters. IDs must be unique integers. These files contain every
+dust particle, including points outside the figure limits and parabolic states.
+The older own-size forced-e flags are still returned by the calculation.
+
+Use an archive from the **same simulation** for the HST view; particle IDs
+can be reused between unrelated runs. The reader matches IDs rather than row
+numbers, allowing later snapshots to remove/reorder particles. Missing IDs
+raise an error. The saved groups remain reference labels and are not
+recomputed from the later snapshot's orbit.
+
+For the two-input command above, plot data B at a later time with:
+
+```sh
+python3 scix-ej/repos/ejanal/r_vary/synthesize_snapshot_hst.py \
+  conegen/fabio_cone_exp3/reb_results/run_100000_id19_doublecone/day_11.86_snapshots.pkl \
+  --particle-groups scix-ej/repos/ejanal/orbital_dynamics/results2/particle_groups/02_day_0.00_snapshots_particle_groups.npz \
+  --groups-only \
+  --output-dir scix-ej/repos/ejanal/orbital_dynamics/results2/hst_groups_day_11.86
+```
+
+This writes `synthetic_snapshot_groups.png` and `particle_groups_hst.npz`,
+with current IDs, aligned reference group codes and projected positions in
+metres. It is a categorical particle scatter in the usual HST field of view,
+not a brightness image. Omit `--groups-only` to also run the existing
+brightness synthesis; the group option does not change its brightness weights.
+Both 7- and 8-column snapshots are supported. Group-only mode uses the
+snapshot geometry without requiring its day to occur in `coordinates.py`.
 
 `calculate_regime(path)` returns all IDs, e-vectors, e, signed a_p,
 a_p/a, bound/unbound/parabolic flags, epsilon, characteristic scales and
@@ -111,11 +145,14 @@ particles have e0<=their forced e_f in this formal prograde model. Its strong
 SRP forcing lies outside the weak-force assumptions; this is not evidence
 that those particles are protected.
 
+Both T0 inputs have only group-0 particles: 699,319 in A and 100,000 in B.
+Their q>r_c group is empty; this follows from the input states, not plotting
+or sampling. The exported archives retain every ID.
+
 Data B contains 100,000 hyperbolic particles and no bound particles under the
 specified DSB monopole calculation. Its requested bound-diagram curves are
 shown, but its actual points appear in the unbound companion. Assigning them
-an e_f from a negative semimajor axis would be physically invalid. Mixed-size
-bound-particle coloring is implemented and tested using controlled examples.
+an e_f from a negative semimajor axis would be physically invalid.
 
 The curves assume a circular, coplanar, weak uniform-force problem. r_F is
 an approximate quasi-static saddle and r_F/4 an approximate circular energy
