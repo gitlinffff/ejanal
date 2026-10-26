@@ -25,8 +25,10 @@ E_VEGA = 3.44e-8
 E_FILTER = 2.7554e-8
 PIXEL_ARCSEC = 0.04  # HET pixel size
 LOG_EPS = 1e-20
-DEFAULT_X_BINS_M = np.linspace(-432e3, 432e3, 2001)
-DEFAULT_Y_BINS_M = np.linspace(-432e3, 432e3, 2001)
+
+EXTENT = 600e3   # 432e3
+DEFAULT_X_BINS_M = np.linspace(-EXTENT, EXTENT, 2001)
+DEFAULT_Y_BINS_M = np.linspace(-EXTENT, EXTENT, 2001)
 
 
 def parse_args(argv=None):
@@ -37,6 +39,12 @@ def parse_args(argv=None):
         )
     )
     parser.add_argument("snapshot", type=Path, help="Path to day_XX_snapshots.pkl")
+    parser.add_argument("--particle-groups", type=Path,
+                        help="ID/group NPZ exported by orbit_analysis2.py for this simulation.")
+    parser.add_argument("--groups-only", action="store_true",
+                        help="Only plot the group-colored particle positions; skip brightness synthesis.")
+    parser.add_argument("--groups-alpha", type=float, default=0.05,
+                        help="Particle opacity in the group plot, from 0 to 1 (default: 0.5).")
     parser.add_argument(
         "--day-code",
         default=None,
@@ -86,11 +94,25 @@ def parse_args(argv=None):
         help="Lower plotting limit in log10 irradiance.",
     )
     args = parser.parse_args(argv)
+    if not 0 <= args.groups_alpha <= 1:
+        parser.error("--groups-alpha must be between 0 and 1")
+    if args.groups_only and args.particle_groups is None:
+        parser.error("--groups-only requires --particle-groups")
     if args.num_radius_sets <= 0:
         parser.error("--num-radius-sets must be positive")
     if args.bins_per_radius_set <= 0:
         parser.error("--bins-per-radius-set must be positive")
     return args
+
+"""
+Usage:
+
+python synthesize_snapshot_hst.py \
+  /Users/linfel/didymos/conegen/fabio_cone_exp4_orient_revised/run_fabio_vsd19/day_5.70_snapshots.pkl \
+  --day-code day_5.70 \
+  --particle-groups /Users/linfel/didymos/conegen/fabio_cone_exp4_orient_revised/run_fabio_vsd19/analysis_outputs/particle_groups/02_day_0.34_snapshots_particle_groups.npz \
+  --output-dir /Users/linfel/didymos/conegen/fabio_cone_exp4_orient_revised/run_fabio_vsd19/synthetic_hst_2/day_5.70_groupby_day0.34
+"""
 
 
 def infer_day_code(snapshot_path):
@@ -110,10 +132,15 @@ def load_snapshot(snapshot_path):
     np.asarray(data["Np"][0], dtype=float)
     np.asarray(data["day"][0], dtype=float)
 
-    if p_t.ndim != 2 or p_t.shape[1] != 8:
+    if p_t.ndim != 2 or p_t.shape[1] not in (7, 8):
         raise ValueError(f"Unexpected p_t shape: {p_t.shape}")
     if p_t.shape[0] < 5:
         raise ValueError("Snapshot does not contain the expected 4 massive bodies plus dust.")
+
+    if p_t.shape[1] == 7:
+        # Same-size snapshots store grain radius separately rather than in column 7.
+        radii = np.broadcast_to(np.asarray(data["radius_dust"], float), (len(p_t)-4,))
+        p_t = np.column_stack((p_t, np.r_[np.zeros(4), radii]))
 
     dust = p_t[4:]
     if dust.size == 0:
@@ -128,6 +155,57 @@ def extract_radii(dust):
     if not np.all(np.isfinite(radii)) or np.any(radii <= 0):
         raise ValueError("Dust particle radii in p_t[:, 7] must be finite and positive.")
     return radii
+
+
+def match_particle_groups(particle_ids, group_path):
+    """Join reference labels by ID, allowing later snapshots to reorder/remove dust.
+
+    IDs may repeat between simulations: always supply the archive from the
+    same run. Missing or duplicate IDs raise errors instead of miscoloring dust.
+    """
+    with np.load(group_path, allow_pickle=False) as archive:
+        if archive["schema_version"].item() != 1:
+            raise ValueError("Unsupported particle-group schema version")
+        ids = archive["particle_ids"]
+        groups = archive["group"]
+        names, colors = archive["group_names"], archive["group_colors"]
+    target = np.asarray(particle_ids)
+    for values in (ids, target):
+        if (values.ndim != 1 or not np.isfinite(values).all()
+                or np.any(values != np.floor(values)) or np.any(abs(values) >= 2**63)
+                or len(np.unique(values)) != len(values)):
+            raise ValueError("Particle IDs must be unique finite int64 integers")
+    if (groups.shape != ids.shape or not np.isin(groups, [0, 1]).all()
+            or names.shape != (2,) or colors.shape != (2,)):
+        raise ValueError("Invalid particle-group labels or metadata")
+    order = np.argsort(ids)
+    index = np.searchsorted(ids[order], target)
+    found = index < len(ids)
+    found[found] &= ids[order[index[found]]] == target[found]
+    if not found.all():
+        raise ValueError(f"Group file is missing {np.count_nonzero(~found)} snapshot particle IDs")
+    return groups[order[index]].astype(np.uint8), names, colors
+
+
+def plot_particle_groups(x_proj, y_proj, groups, colors, output_path, day_code, alpha=0.5):
+    """Categorical HST-plane positions, using the phase diagram's group colors."""
+    fig, axes = plt.subplots(1, 3, figsize=(18, 6), sharex=True, sharey=True,
+                             layout="constrained")
+    labels = (r"$q_0\leq r_c$", r"$q_0>r_c$")
+    for ax, codes, title in zip(axes, ((0, 1), (0,), (1,)),
+                                ("Both groups", *labels)):
+        for code in codes:
+            mask = groups == code
+            ax.scatter(x_proj[mask]/1e3, y_proj[mask]/1e3, s=1, color=colors[code],
+                       alpha=alpha, rasterized=True, label=f"{labels[code]}: {mask.sum():,}")
+        ax.set(xlim=DEFAULT_X_BINS_M[[0, -1]]/1e3,
+               ylim=DEFAULT_Y_BINS_M[[0, -1]]/1e3, xlabel="X [km]", title=title)
+        ax.set_aspect("equal")
+        ax.legend(markerscale=5)
+    axes[0].set_ylabel("Y [km]")
+    fig.suptitle(f"Reference periapsis groups ({day_code})")
+    fig.savefig(output_path, dpi=200)
+    plt.close(fig)
 
 
 def project_to_hst_plane(p_t):
@@ -342,8 +420,10 @@ def main(argv=None):
     if not snapshot_path.exists():
         raise FileNotFoundError(snapshot_path)
 
-    day_code = args.day_code or infer_day_code(snapshot_path)
-    if day_code not in position_dict["Didy_sys_bary"] or day_code not in position_dict["Hubble"]:
+    day_code = args.day_code or (snapshot_path.stem if args.groups_only
+                                 else infer_day_code(snapshot_path))
+    if not args.groups_only and (day_code not in position_dict["Didy_sys_bary"]
+                                or day_code not in position_dict["Hubble"]):
         raise KeyError(f"Day code {day_code} is not available in coordinates.py")
 
     output_dir = args.output_dir
@@ -359,6 +439,19 @@ def main(argv=None):
     yedges_km = yedges / 1e3
 
     x_proj, y_proj = project_to_hst_plane(p_t)
+    if args.particle_groups is not None:
+        groups, names, colors = match_particle_groups(p_t[4:, 0], args.particle_groups)
+        plot_particle_groups(x_proj, y_proj, groups, colors,
+                             output_dir / "synthetic_snapshot_groups.png", day_code,
+                             alpha=args.groups_alpha)
+        np.savez_compressed(output_dir / "particle_groups_hst.npz",
+                            particle_ids=p_t[4:, 0].astype(np.int64), group=groups,
+                            group_names=names, group_colors=colors,
+                            x_proj_m=x_proj, y_proj_m=y_proj,
+                            source_groups=str(args.particle_groups.expanduser().resolve()))
+        print(f"Group-colored view: {output_dir / 'synthetic_snapshot_groups.png'}")
+    if args.groups_only:
+        return
     particle_irradiance = compute_particle_irradiance(p_t, radii)
     bin_edges, bin_centers, bin_index, in_range, counts = build_size_bins(
         radii,
