@@ -727,6 +727,12 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 		f"fit_space: {fit_info['fit_space']}",
 		f"data_residual_model: {fit_info['data_residual_model']}",
 		f"sigma_bg: {fit_info['sigma_bg']:.8e}",
+		f"bg_noise_file: {fit_info['bg_noise_file']}",
+		f"background_method: {fit_info['background_method']}",
+		f"background_level: {fit_info['background_level']:.8e}",
+		f"noise_seed: {fit_info['noise_seed']}",
+		"exported_intensity: I_fit_signal + background_level + Normal(0, sigma_bg)",
+		"signal_dataset: intensity_signal (background and noise excluded)",
 		f"success: {fit_info['success']}",
 		f"status: {fit_info['status']}",
 		f"message: {fit_info['message']}",
@@ -763,9 +769,31 @@ def write_fit_summary(output_dir, run_info, obs_info, sim_info, roi_info, fit_in
 	return summary_file
 
 
+BACKGROUND_METHOD = "method1_iterative_robust_median_mad"
+
+
+def load_background_noise(bg_noise_file):
+	"""Read the measured HST background and Gaussian noise standard deviation."""
+	with open(bg_noise_file, newline="", encoding="utf-8") as handle:
+		for row in csv.DictReader(handle):
+			if row["method"] == BACKGROUND_METHOD:
+				background_level = float(row["background_level"])
+				sigma_bg = float(row["noise_std"])
+				if not np.isfinite(background_level):
+					raise ValueError("background_level must be finite.")
+				if not np.isfinite(sigma_bg) or sigma_bg <= 0:
+					raise ValueError("noise_std must be finite and positive.")
+				return background_level, sigma_bg
+	raise ValueError(f"Method {BACKGROUND_METHOD!r} not found in {bg_noise_file}")
+
+
 def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
-							 start=200, stop=300, step=1, remark="", save_fit_h5=True, sigma_bg=None,
-							 observation_data=None, simulation_data=None):
+							 start=200, stop=300, step=1, remark="", save_fit_h5=True, bg_noise_file=None,
+							 observation_data=None, simulation_data=None, noise_seed=0):
+	"""Fit background-subtracted data and export signal + measured background + Gaussian noise."""
+	if bg_noise_file is None:
+		raise ValueError("bg_noise_file is required to read background_level and noise_std.")
+	background_level, sigma_bg = load_background_noise(bg_noise_file)
 	# configure run-specific paths
 	RUN_NUMBERS = range(start, stop+1, step)
 	OUTPUT_DIR=os.path.join(base_output, f"{day_code}_{start}-{stop}")
@@ -804,16 +832,35 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 	roi_flat = roi_flat.astype(bool, copy=False)
 	
 	# fit the weights
-	weights, errors, I_fit, fit_info, observability = fit_weight(
-		sim_stack, hst_data, roi_flat, radius, sigma_bg, count_stack=count_stack, Np=Np
+	weights, errors, I_fit_signal, fit_info, observability = fit_weight(
+		sim_stack, hst_data - background_level, roi_flat, radius, sigma_bg, count_stack=count_stack, Np=Np
 	)
 	
+	# Noise is applied after optimization and never enters the fitted residuals.
+	rng = np.random.default_rng(noise_seed)
+	I_fit = I_fit_signal + background_level + rng.normal(0.0, sigma_bg, size=I_fit_signal.shape)
+	fit_info.update({
+		"bg_noise_file": os.fspath(bg_noise_file),
+		"background_method": BACKGROUND_METHOD,
+		"background_level": background_level,
+		"noise_seed": noise_seed,
+		"data_residual_model": "(I_obs - background_level - I_fit_signal) / sigma_bg",
+	})
+
 	# save the data
 	wr_file = os.path.join(OUTPUT_DIR, 'w_r.csv')
 	ifit_file = os.path.join(OUTPUT_DIR, 'I_fit.h5')
 	save_weight_table(wr_file, radius, weights, errors, Np, observability)
 	if save_fit_h5:
 		save_array_to_h5(ifit_file, 'intensity', I_fit)
+		with h5py.File(ifit_file, "a") as handle:
+			handle.create_dataset("intensity_signal", data=I_fit_signal, compression="gzip", compression_opts=4)
+			handle.attrs["bg_noise_file"] = os.fspath(bg_noise_file)
+			handle.attrs["background_method"] = BACKGROUND_METHOD
+			handle.attrs["background_level"] = background_level
+			handle.attrs["noise_std"] = sigma_bg
+			handle.attrs["noise_seed"] = str(noise_seed)
+			handle.attrs["intensity_model"] = "intensity_signal + background_level + Normal(0, noise_std)"
 		loaded_I_fit = load_array_from_h5(ifit_file, 'intensity')
 		is_identical = np.allclose(I_fit, loaded_I_fit, rtol=1e-14, atol=1e-14)
 		print(f"Verification: Are original and loaded arrays identical? {is_identical}", flush=True)
@@ -828,7 +875,7 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 	fitted_image_files = {}
 	for value in vmin:
 		fitted_image_files[f"fitted_image_vmin{value}"] = os.path.join(OUTPUT_DIR, f"fitted_image_vmin{value}.png")
-		plot_fitted_image(I_fit, pixel_km, value, fitted_image_files[f"fitted_image_vmin{value}"])
+		plot_fitted_image(I_fit.copy(), pixel_km, value, fitted_image_files[f"fitted_image_vmin{value}"])
 	#plot_w_r(radius, weights, errors, OUTPUT_DIR)
 
 	output_files = {
@@ -868,6 +915,8 @@ def simple_run(day_code, HST_FILE, SIMU_DATA_DIR, ROI_FILE, base_output,
 		"Np": Np,
 		"pixel_km": pixel_km,
 		"total_mass": total_mass,
+		"background_level": background_level,
+		"sigma_bg": sigma_bg,
 		"summary_file": summary_file,
 	}
 
@@ -912,14 +961,13 @@ def constrain_mass(wdir, weight_filename="w_r.csv", write=True):
 def parse_args():
 	parser = argparse.ArgumentParser(description="Fit HST image in linear intensity space.")
 	parser.add_argument(
-		"--sigma-bg",
-		type=float,
+		"--bg-noise-file",
 		required=True,
-		help="Background-noise standard deviation used in chi-square residuals.",
+		help="Background CSV containing background_level and noise_std for the robust method.",
 	)
 	return parser.parse_args()
 
-def batch_run(sigma_bg):
+def batch_run(bg_noise_file):
 	day_code = "day_64.44"
 	start = 370
 	stops = [480, 490, 500]
@@ -954,11 +1002,11 @@ def batch_run(sigma_bg):
 				step=step,
 				remark=f"step{step}",
 				save_fit_h5=False,
-				sigma_bg=sigma_bg,
+				bg_noise_file=bg_noise_file,
 			)
 
 if __name__ == "__main__":
 	args = parse_args()
-	batch_run(args.sigma_bg)
+	batch_run(args.bg_noise_file)
 	#get_HST_image()
 	#constrain_mass()

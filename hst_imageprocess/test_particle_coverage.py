@@ -11,6 +11,12 @@ import fit_image_regularize_summary as fit
 
 
 class ParticleCoverageTests(unittest.TestCase):
+    def setUp(self):
+        # Keep fixtures independent of the user-adjustable production cutoff.
+        cutoff = mock.patch.object(fit, "MIN_FIT_PARTICLE_FRACTION", 0.001)
+        cutoff.start()
+        self.addCleanup(cutoff.stop)
+
     def test_outside_image_particles_and_empty_dataset(self):
         counts = np.array([[[10, 0], [0, 0]], [[5, 0], [0, 0]]])
         result = fit.calculate_particle_coverage(counts, [1000, 0], [True, False, False, False])
@@ -86,12 +92,14 @@ class ParticleCoverageTests(unittest.TestCase):
         diagnostics = fit.calculate_basis_observability(np.array([[2.0], [3.0]]), np.array([[2.0]]), np.array([True, False]), 1.0)
         with tempfile.TemporaryDirectory() as tmp:
             roi_file = Path(tmp) / 'roi.npy'
+            bg_file = Path(tmp) / 'background.csv'
+            bg_file.write_text('method,background_level,noise_std\n' + fit.BACKGROUND_METHOD + ',0,1\n')
             np.save(roi_file, [[True, False]])
             with mock.patch.object(fit, 'save_weight_table') as save:
                 # Capture the table before rendering unrelated plots.
                 save.side_effect = RuntimeError('table captured')
                 with self.assertRaisesRegex(RuntimeError, 'table captured'):
-                    fit.simple_run('test', '', '', roi_file, tmp, start=1, stop=1, sigma_bg=1.0,
+                    fit.simple_run('test', '', '', roi_file, tmp, start=1, stop=1, bg_noise_file=bg_file,
                                    observation_data=obs, simulation_data=(brightness, np.array([1e-6]), np.array([1000]), counts))
                 written = save.call_args.args[-1]
                 self.assertEqual(written['Np_roi'][0], 10)

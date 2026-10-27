@@ -42,18 +42,6 @@ def output_dir(lambda_second):
 	return SWEEP_DIR / f"Lam2_{value_label(lambda_second)}"
 
 
-def get_sigma_bg(csv_file):
-	with open(csv_file, newline="", encoding="utf-8") as handle:
-		for row in csv.DictReader(handle):
-			if row["method"] == "method1_iterative_robust_median_mad":
-				return float(row["noise_std"])
-
-	raise ValueError(
-		"Row 'method1_iterative_robust_median_mad' not found in "
-		f"{csv_file}"
-	)
-
-
 def make_lambda2_comparison(stop):
 	padding = 18
 	title_height = 42
@@ -97,7 +85,6 @@ def main():
 	fit.REGULARIZATION_MODE = REG_MODE
 	powerlaw.TRUE_REFERENCE = None
 	SWEEP_DIR.mkdir(parents=True, exist_ok=True)
-	sigma_bg = get_sigma_bg(str(BG_NOISE_FILE))
 	observation_data = fit.load_observation_image(
 		str(HST_FILE), DAY_CODE, "intensity", str(SWEEP_DIR)
 	)
@@ -136,7 +123,7 @@ def main():
 					step=step,
 					remark=f"step{step}",
 					save_fit_h5=SAVE_FIT_H5,
-					sigma_bg=sigma_bg,
+					bg_noise_file=BG_NOISE_FILE,
 					observation_data=observation_data,
 					simulation_data=simulation_data,
 				)

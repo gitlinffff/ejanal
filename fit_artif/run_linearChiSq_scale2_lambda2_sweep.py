@@ -1,5 +1,4 @@
 """Sweep second-derivative regularization for the artificial image."""
-import csv
 from pathlib import Path
  
 import fit_image_regularize_summary as fit
@@ -37,17 +36,6 @@ def lambda2_folder_globs():
 	return tuple(f"scale{NOI}_lam2_{lambda_label(value)}" for value in LAMBDA_SECOND_VALUES)
 
 
-def get_sigma_bg(csv_file):
-  with open(csv_file, newline="", encoding="utf-8") as handle:
-    for row in csv.DictReader(handle):
-      if row["method"] == "method1_iterative_robust_median_mad":
-        return float(row["noise_std"])
-
-  raise ValueError(
-    "Row 'method1_iterative_robust_median_mad' not found in "
-    f"{csv_file}"
-  )
-
 def main():
 	fit.REGULARIZATION_MODE = "second_difference_log_weight"
 	fit.REG_LAMBDA_FIRST = 0.0
@@ -69,7 +57,7 @@ def main():
 				step=step,
 				remark=f"step{step}",
 				save_fit_h5=SAVE_FIT_H5,
-				sigma_bg=get_sigma_bg(str(BG_NOISE_FILE)),
+				bg_noise_file=BG_NOISE_FILE,
 			)
 
 		plot.process_base_dir(str(output_dir))
